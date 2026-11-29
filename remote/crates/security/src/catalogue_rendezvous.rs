@@ -97,7 +97,13 @@ pub struct VerifiedCatalogueOffer {
     mode: ListMode,
 }
 
+/// Minimum time a catalogue offer must have left to admit a new selection.
+pub const CATALOGUE_SELECTION_MIN_REMAINING_MS: u64 = 10_000;
+
 impl VerifiedCatalogueOffer {
+    pub fn expires_unix_ms(&self) -> u64 {
+        self.offer.expires_unix_ms
+    }
     pub fn mode(&self) -> ListMode {
         self.mode
     }

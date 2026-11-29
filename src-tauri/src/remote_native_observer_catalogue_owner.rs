@@ -8,7 +8,9 @@ use crate::cli::{
 use crate::remote_host_approval::native_observer_enrollment::store::DeviceSummary;
 use cc_desk_remote_security::{
     catalogue_read_channel::{self, CataloguePair, ReadError},
-    catalogue_rendezvous::{CatalogueOffer, CatalogueReady, CatalogueSelection},
+    catalogue_rendezvous::{
+        CatalogueOffer, CatalogueReady, CatalogueSelection, CATALOGUE_SELECTION_MIN_REMAINING_MS,
+    },
     session_catalogue::{DisplayRow, ListMode},
     session_management_channel::{
         verify_offer as verify_management_offer, ManagementOffer, ManagementRoute,
@@ -625,7 +627,7 @@ impl CatalogueOwner {
         let result = async {
             let remaining = offer.offer.expires_unix_ms.saturating_sub(unix_millis()?);
             let offer_end = Instant::now() + Duration::from_millis(remaining).min(OFFER_TTL);
-            if *stop.borrow() || remaining < 10_000 {
+            if *stop.borrow() || remaining < CATALOGUE_SELECTION_MIN_REMAINING_MS {
                 return Ok(());
             }
             self.verify_current().await?;
@@ -652,7 +654,8 @@ impl CatalogueOwner {
             loop {
                 if *stop.borrow()
                     || !self.window.is_open(Instant::now())
-                    || offer.offer.expires_unix_ms.saturating_sub(unix_millis()?) < 10_000
+                    || offer.offer.expires_unix_ms.saturating_sub(unix_millis()?)
+                        < CATALOGUE_SELECTION_MIN_REMAINING_MS
                 {
                     return Ok(());
                 }
