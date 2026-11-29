@@ -157,6 +157,7 @@ pub(crate) enum ResumeScope {
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub(crate) enum LaunchAction {
     New,
+    ContinueRecent,
     ResumePicker {
         scope: ResumeScope,
     },
@@ -211,6 +212,8 @@ impl LaunchRequest {
 
         match &self.action {
             LaunchAction::New | LaunchAction::ResumePicker { .. } => {}
+            LaunchAction::ContinueRecent if self.cli == CliKind::Antigravity => {}
+            LaunchAction::ContinueRecent => return Err(SafeError::invalid("action.kind")),
             LaunchAction::ResumeId { native_session_id }
             | LaunchAction::Unarchive { native_session_id } => {
                 validate_required("action.nativeSessionId", native_session_id)?;

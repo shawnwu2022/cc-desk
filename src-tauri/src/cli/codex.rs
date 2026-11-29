@@ -269,7 +269,7 @@ pub(super) fn action_args(snapshot: &LaunchSnapshot) -> Result<Vec<OsString>, Sa
             validate_locator(native_session_id)?;
             Ok(vec!["unarchive".into(), native_session_id.into()])
         }
-        LaunchAction::Raw { .. } => Err(error("UNSUPPORTED_ACTION")),
+        LaunchAction::Raw { .. } | LaunchAction::ContinueRecent => Err(error("UNSUPPORTED_ACTION")),
     }
 }
 

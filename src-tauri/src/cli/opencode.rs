@@ -17,7 +17,9 @@ pub(super) fn action_args(snapshot: &LaunchSnapshot) -> Result<Vec<OsString>, Sa
             Ok(vec!["-s".into(), native_session_id.into()])
         }
         // ResumePicker 无 picker flag；无参启动是"新建"，冒充 picker 即撒谎。
-        LaunchAction::ResumePicker { .. } => Err(error("UNSUPPORTED_ACTION")),
+        LaunchAction::ResumePicker { .. } | LaunchAction::ContinueRecent => {
+            Err(error("UNSUPPORTED_ACTION"))
+        }
         // opencode 无 CLI 归档概念；Unarchive 只属于 Codex。
         LaunchAction::Unarchive { .. } => Err(error("UNSUPPORTED_ACTION")),
         // Raw 由公共 builder 在分发前整体接管（与 claude.rs 同约定）。

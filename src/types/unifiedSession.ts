@@ -140,6 +140,7 @@ export interface UnifiedProjectGroup {
 
 export type UnifiedLaunchAction =
   | { kind: 'new' }
+  | { kind: 'continue-recent' }
   | { kind: 'resume-picker'; scope: 'current-project' | 'all' }
   | { kind: 'resume-id'; nativeSessionId: string }
   | { kind: 'raw'; argv: string[] }

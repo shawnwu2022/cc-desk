@@ -239,3 +239,19 @@ it('Antigravity_MenuOptInAndSupportedModes_001', async () => {
   expect(document.querySelector('[data-item-id=antigravity]')).toBeNull()
   expect((document.querySelector('[data-create-session]') as HTMLButtonElement).disabled).toBe(true)
 })
+
+
+it('Antigravity_ContinueWorkspaceUsesOwnedLaunchWithoutRawArgs_002', async () => {
+  const { useCliSupportStore } = await import('@/stores/cliSupport')
+  useCliSupportStore().setCliEnabled('antigravity', true)
+  const draft = useNewSessionDraftStore(); draft.open(project, 'antigravity')
+  const dialog = mount(NewSessionDialog, { global: global(), attachTo: document.body }); wrappers.push(dialog)
+  await flushPromises()
+  const select = [...document.querySelectorAll('select')].find(el => [...el.options].some(option => option.value === 'resume-id'))!
+  expect([...select.options].map(option => option.value)).toContain('continue-recent')
+  draft.rawEnabled = true; draft.argvText = '--print'
+  select.value = 'continue-recent'; select.dispatchEvent(new Event('change')); await flushPromises()
+  ;(document.querySelector('[data-create-session]') as HTMLButtonElement).click(); await flushPromises()
+  expect(dialog.emitted('restore')).toBeUndefined()
+  expect(dialog.emitted('create')?.[0]?.[0]).toMatchObject({ cli: 'antigravity', action: { kind: 'continue-recent' } })
+})

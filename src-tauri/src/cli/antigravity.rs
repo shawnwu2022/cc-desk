@@ -8,6 +8,7 @@ use std::ffi::OsString;
 pub(super) fn action_args(snapshot: &LaunchSnapshot) -> Result<Vec<OsString>, SafeError> {
     match &snapshot.request().action {
         LaunchAction::New => Ok(Vec::new()),
+        LaunchAction::ContinueRecent => Ok(vec!["--continue".into()]),
         LaunchAction::ResumeId { native_session_id } => {
             validate_locator(native_session_id)?;
             Ok(vec!["--conversation".into(), native_session_id.into()])
