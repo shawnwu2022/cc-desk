@@ -4,6 +4,13 @@
 
 <!-- Generated from docs/release-notes.json by node scripts/release-notes.js docs. -->
 
+## [0.28.0-rc.11]
+
+远程会话列表
+
+- 修复桌面读取共享会话超过 5 秒时连接提前关闭的问题。配对和权限不变，请使用同版本桌面端与 Android APK。
+- 隔离通道回归通过，尚未做手机真机或生产中转联测。
+
 ## [0.28.0-rc.10]
 
 远程连接

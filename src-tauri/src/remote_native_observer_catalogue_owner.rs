@@ -879,7 +879,12 @@ impl CatalogueOwner {
                         result.map_err(|_|ControlFailure::Locked)?,
                 };
                 keys.stages.arm_endpoint().map_err(|_|ControlFailure::Locked)?;
-                let (stream, mux) = transport::start_admitted(socket, selection.tunnel, Duration::from_secs(5))
+                let io_budget = if management.is_none() {
+                    catalogue_read_channel::READ_TRANSPORT_IDLE_BUDGET
+                } else {
+                    Duration::from_secs(5)
+                };
+                let (stream, mux) = transport::start_admitted(socket, selection.tunnel, io_budget)
                     .map_err(|_|ControlFailure::Locked)?;
                 let served = match management {
                     Some(proof) => exact_owner.serve_rename(security::Unbound::new(stream), identity, proof, token).await.map_err(|_| ()),

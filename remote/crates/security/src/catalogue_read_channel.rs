@@ -12,6 +12,9 @@ const ALPN: &[u8] = b"cc-desk-catalogue-read/1";
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_ROWS: usize = 8192;
 const LIMIT: Duration = Duration::from_secs(10);
+/// The outer mux must not expire during a valid, silent inventory read.
+/// The catalogue protocol still enforces the original total deadline.
+pub const READ_TRANSPORT_IDLE_BUDGET: Duration = LIMIT;
 const REPLY_READ: u8 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -338,6 +341,81 @@ mod tests {
         assert_eq!(result, Ok(()));
         assert_eq!(rows.unwrap(), vec![expected]);
         assert!(serde_json::from_str::<Query>(r#"{"mode":"archived","action":"resume"}"#).is_err());
+    }
+
+    #[tokio::test]
+    async fn catalogue_read_survives_a_six_second_desktop_inventory_scan() {
+        use cc_desk_remote_transport as transport;
+        use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role as WsRole};
+
+        let (host, host_pin, client, client_pin, pair) = identities();
+        let (a, b) = tokio::io::duplex(transport::TUNNEL_BUFFER);
+        let server = WebSocketStream::from_raw_socket(
+            a,
+            WsRole::Server,
+            Some(transport::websocket_config()),
+        )
+        .await;
+        let phone = WebSocketStream::from_raw_socket(
+            b,
+            WsRole::Client,
+            Some(transport::websocket_config()),
+        )
+        .await;
+        let (a, server_route) = transport::bounded_tunnel();
+        let (b, phone_route) = transport::bounded_tunnel();
+        let tunnel = [73; 16];
+        let (_hs, host_stop) = tokio::sync::watch::channel(false);
+        let (_ps, phone_stop) = tokio::sync::watch::channel(false);
+        let host_mux = tokio::spawn(transport::drive(
+            server,
+            [(tunnel, server_route)].into(),
+            host_stop,
+            READ_TRANSPORT_IDLE_BUDGET,
+        ));
+        let phone_mux = tokio::spawn(transport::drive(
+            phone,
+            [(tunnel, phone_route)].into(),
+            phone_stop,
+            READ_TRANSPORT_IDLE_BUDGET,
+        ));
+        let (_ha, hc) = crate::cancellation();
+        let (_ca, cc) = crate::cancellation();
+        let entered = std::cell::Cell::new(false);
+        let expected = DisplayRow {
+            lifecycle: DisplayLifecycle::History,
+            title: "delayed inventory row".into(),
+        };
+        let (result, rows) = tokio::join!(
+            serve(
+                Unbound::new(a),
+                host,
+                client_pin,
+                pair,
+                hc,
+                move |p| std::future::ready(p == pair),
+                |_| async {
+                    entered.set(true);
+                    tokio::time::sleep(Duration::from_secs(6)).await;
+                    Ok(vec![expected.clone()])
+                },
+            ),
+            fetch(
+                Unbound::new(b),
+                client,
+                host_pin,
+                pair,
+                cc,
+                ListMode::Sessions,
+                LIMIT,
+            ),
+        );
+        host_mux.abort();
+        phone_mux.abort();
+        let _ = tokio::join!(host_mux, phone_mux);
+        assert!(entered.get(), "TLS handshake and list request must pass");
+        assert_eq!(rows, Ok(vec![expected]), "host result: {result:?}");
+        assert_eq!(result, Ok(()));
     }
 
     #[tokio::test]

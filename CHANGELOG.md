@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.28.0-rc.11] - 2026-11-29
+
+### Fixed
+
+- Keep the read-only remote catalogue tunnel open for the existing bounded read window, so a desktop inventory taking more than five seconds can return results without a premature disconnect.
+
+### Validation
+
+- Verified with real pinned TLS across an isolated WebSocket mux and a six-second desktop inventory. Test channel only; physical Android and production sharing remain unverified.
+
 ## [0.28.0-rc.10] - 2026-11-29
 
 ### Fixed

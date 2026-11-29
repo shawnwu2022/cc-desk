@@ -4,6 +4,13 @@
 
 <!-- Generated from docs/release-notes.json by node scripts/release-notes.js docs. -->
 
+## [0.28.0-rc.11]
+
+Remote session list
+
+- Fixed a premature disconnect when a desktop takes more than five seconds to read the shared session list. Pairing and permissions are unchanged. Use matching desktop and Android builds.
+- Isolated transport regression passed. No physical-phone or production-relay acceptance.
+
 ## [0.28.0-rc.10]
 
 Remote connections
