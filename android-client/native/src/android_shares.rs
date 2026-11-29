@@ -473,8 +473,12 @@ async fn fetch_published_catalogue(
     .await?
     .ok()?;
     let fetch_time = now()?;
-    let (stream, mux) =
-        transport::start_admitted(socket, member.tunnel(), Duration::from_secs(5)).ok()?;
+    let (stream, mux) = transport::start_admitted(
+        socket,
+        member.tunnel(),
+        security::catalogue_read_channel::READ_TRANSPORT_IDLE_BUDGET,
+    )
+    .ok()?;
     let (cancel, token) = security::cancellation();
     let (done, finished) = tokio::sync::oneshot::channel();
     let read = async {
