@@ -81,7 +81,7 @@ final class RemoteHomeView {
     }
 
     private void tab(LinearLayout nav, String label, boolean active, Runnable go) {
-        Button tab = makeButton(label, false, go);
+        Button tab = makeButton(label, false, unused -> go.run());
         tab.setSelected(active);
         tab.setBackground(ripple(active ? activeFill : surface, 10, 0));
         tab.setTextColor(active ? accent : subdued);
@@ -123,14 +123,18 @@ final class RemoteHomeView {
     }
 
     Button action(LinearLayout target, String label, boolean primary, Runnable go) {
-        Button button = makeButton(label, primary, go);
+        return action(target, label, primary, unused -> go.run());
+    }
+
+    Button action(LinearLayout target, String label, boolean primary, android.view.View.OnClickListener listener) {
+        Button button = makeButton(label, primary, listener);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.topMargin = dp(6);
         target.addView(button, lp);
         return button;
     }
 
-    private Button makeButton(String label, boolean primary, Runnable go) {
+    private Button makeButton(String label, boolean primary, android.view.View.OnClickListener listener) {
         Button button = new Button(activity);
         button.setText(label);
         button.setTextSize(15);
@@ -148,7 +152,7 @@ final class RemoteHomeView {
         backgrounds.addState(new int[] {-android.R.attr.state_enabled}, shape(canvas, 12, outline));
         backgrounds.addState(new int[0], ripple(primary ? accent : canvas, 12, primary ? 0 : outline));
         button.setBackground(backgrounds);
-        button.setOnClickListener(unused -> go.run());
+        button.setOnClickListener(listener);
         return button;
     }
 

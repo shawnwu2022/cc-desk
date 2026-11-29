@@ -10,6 +10,7 @@ import android.text.InputType;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -150,6 +151,32 @@ public final class MainActivity extends Activity {
         home.title(content, "设备", 28, true);
         home.body(content, "管理已配对的电脑。断开连接不会移除设备。", 15);
         if (backend == null) home.body(content, "本版本没有可用的连接组件，仍可查看本机记录。", 15);
+        for (DesktopBackend.Desktop row : rows) {
+            LinearLayout card = home.card(content);
+            String name = displayName(rows, row);
+            home.title(card, name, 20, true);
+            if (canUseDesktop(row)) {
+                DesktopBackend.State state = backend.state(row);
+                home.status(card, deviceStatus(state), isEngaged(state));
+            } else {
+                home.status(card, "已保存 · 配对凭据尚未验证", false);
+                home.body(card, "凭据验证前无法查看远程会话。", 15);
+            }
+            if (canUseDesktop(row) && backend.state(row) != DesktopBackend.State.REVOKED) {
+                home.action(card, "查看会话", true, () -> {
+                    select(row.localId);
+                    refreshDesktop(row);
+                }).setContentDescription("查看 " + name + " 的会话");
+            }
+            if (canUseDesktop(row) && backend.state(row) != DesktopBackend.State.REVOKED) {
+                if (wholeDesktop.configured(row.localId)) {
+                    home.action(card, "控制电脑（RustDesk）", false, () -> wholeDesktop.connect(row.localId))
+                        .setContentDescription("通过 RustDesk 控制 " + name);
+                }
+            }
+            home.action(card, "设备设置", false, anchor -> showDeviceSettings(row, name, anchor))
+                .setContentDescription("打开 " + name + " 的设备设置");
+        }
         if (pairingPending) {
             LinearLayout card = home.card(content);
             home.title(card, "等待电脑确认", 20, true);
@@ -179,35 +206,24 @@ public final class MainActivity extends Activity {
             }
             home.action(card, "添加电脑", true, this::showPairingOptions).setEnabled(backend != null);
         }
-        for (DesktopBackend.Desktop row : rows) {
-            LinearLayout card = home.card(content);
-            String name = displayName(rows, row);
-            home.title(card, name, 20, true);
-            if (canUseDesktop(row)) {
-                DesktopBackend.State state = backend.state(row);
-                home.status(card, deviceStatus(state), isEngaged(state));
-            } else {
-                home.status(card, "已保存 · 配对凭据尚未验证", false);
-                home.body(card, "凭据验证前无法查看远程会话。", 15);
-            }
-            if (canUseDesktop(row) && backend.state(row) != DesktopBackend.State.REVOKED) {
-                home.action(card, "查看会话", true, () -> {
-                    select(row.localId);
-                    refreshDesktop(row);
-                }).setContentDescription("查看 " + name + " 的会话");
-            }
-            if (canUseDesktop(row) && backend.state(row) != DesktopBackend.State.REVOKED) {
-                boolean configured = wholeDesktop.configured(row.localId);
-                if (configured) {
-                    home.action(card, "控制电脑（RustDesk）", false, () -> wholeDesktop.connect(row.localId))
-                        .setContentDescription("通过 RustDesk 控制 " + name);
+    }
+
+    private void showDeviceSettings(DesktopBackend.Desktop desktop, String name, android.view.View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("改别名").setOnMenuItemClickListener(item -> {
+            editDesktopAlias(desktop, name);
+            return true;
+        });
+        if (canUseDesktop(desktop) && backend.state(desktop) != DesktopBackend.State.REVOKED) {
+            boolean configured = wholeDesktop.configured(desktop.localId);
+            menu.getMenu().add(configured ? "整机桌面设置" : "配置整机桌面").setOnMenuItemClickListener(item -> {
+                if (canUseDesktop(desktop) && backend.state(desktop) != DesktopBackend.State.REVOKED) {
+                    wholeDesktop.configure(desktop.localId, name, this::render);
                 }
-                home.action(card, configured ? "整机桌面设置" : "配置整机桌面", false,
-                    () -> wholeDesktop.configure(row.localId, name, this::render));
-            }
-            home.action(card, "改别名", false, () -> editDesktopAlias(row, name))
-                .setContentDescription("打开 " + name + " 的设备设置");
+                return true;
+            });
         }
+        menu.show();
     }
 
     private void showPairingOptions() {
