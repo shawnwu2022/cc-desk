@@ -71,7 +71,7 @@ Run the unsigned integration build with existing tools:
 
 No installer, credential, test-device change or network dependency is required.
 Outputs are ignored and not for distribution. The launcher Activity is the
-native app entry, not a redirect; no other app is launched from it. The standalone SDK-only build excludes the Rust library, so pairing and live observation remain disabled there. The in-app camera uses the pinned Apache-2.0 ZXing Core 3.5.3 from Maven Central. Obtain the verified upstream jar before offline builds. It does not use Play Services or upload images. Camera permissions are requested only in the scanner. Manual code remains available once the same real backend is connected. Neither path is active in this disconnected build.
+native app entry, not a redirect; startup never launches another app. Only an explicit full-desktop action in a paired device card opens the independently authenticated official RustDesk Android app. See [Windows whole-desktop setup](../docs/whole-desktop-access.md). The standalone SDK-only build excludes the Rust library, so pairing and live observation remain disabled there. The in-app camera uses the pinned Apache-2.0 ZXing Core 3.5.3 from Maven Central. Obtain the verified upstream jar before offline builds. It does not use Play Services or upload images. Camera permissions are requested only in the scanner. Manual code remains available once the same real backend is connected. Neither path is active in this disconnected build.
 
 App-private, non-backup storage contains only bounded metadata for approved
 desktops: local enrollment UUID, verified host identifier, display label and
