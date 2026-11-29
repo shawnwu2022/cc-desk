@@ -116,7 +116,8 @@ function revision(value: string): string {
 function copyAction(action: LaunchAction): LaunchAction {
   switch (action.kind) {
     case 'new':
-      return { kind: 'new' }
+    case 'continue-recent':
+      return { kind: action.kind }
     case 'resume-picker':
       return { kind: 'resume-picker', scope: action.scope }
     case 'resume-id':

@@ -57,3 +57,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Session display title JVM test failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Scan preview geometry test compilation failed' }
 & "$Jdk/bin/java.exe" -cp "$out/unit;$out/platform" cn.ccdesk.android.ScanPreviewGeometryTest
 if ($LASTEXITCODE -ne 0) { throw 'Scan preview geometry test failed' }
+
+& "$Jdk/bin/javac.exe" -encoding UTF-8 -d "$out/unit" "$root/src/cn/ccdesk/android/WholeDesktopTarget.java" "$root/tests/cn/ccdesk/android/WholeDesktopTargetTest.java"
+if ($LASTEXITCODE -ne 0) { throw 'Whole desktop target JVM test compilation failed' }
+& "$Jdk/bin/java.exe" -cp "$out/unit" cn.ccdesk.android.WholeDesktopTargetTest
+if ($LASTEXITCODE -ne 0) { throw 'Whole desktop target JVM test failed' }

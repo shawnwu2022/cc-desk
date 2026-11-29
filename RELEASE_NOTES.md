@@ -4,6 +4,20 @@
 
 <!-- Generated from docs/release-notes.json by node scripts/release-notes.js docs. -->
 
+## [0.28.0-rc.9]
+
+Whole-desktop remote access
+- Windows Remote Connections settings guide the optional self-hosted RustDesk setup. Android can open its verified official RustDesk app from a paired computer’s device card. Both devices need RustDesk; screen and keyboard control are not embedded in CC Desk.
+- RustDesk grants and revokes desktop access independently. Removing a shortcut or revoking CC Desk pairing does not revoke RustDesk access. CC Desk never stores the desktop access password.
+
+Antigravity CLI
+- Default off. Enable Antigravity in CLI settings to start a new conversation, resume by ID, or continue the latest conversation in the current workspace. If there is no resumable conversation, AGY may open a new one.
+- Existing CC Desk session authorization is unchanged; AGY’s private history is not imported into the remote catalogue.
+
+Test scope
+- Windows, macOS, Linux and signed Android ARM64 are shipped together in the test channel. Stable and the production CC Desk relay are unchanged.
+- No physical phone/Windows unattended-control, reconnect, or revocation acceptance was performed; authenticated AGY session restoration was not exercised.
+
 ## [0.28.0-rc.8]
 
 Remote Connections

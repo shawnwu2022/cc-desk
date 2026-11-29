@@ -23,6 +23,7 @@ public final class MainActivity extends Activity {
     private static final long ORDINARY_RETRY_MS = 5 * 60_000L;
     private LinearLayout content;
     private RemoteHomeView home;
+    private WholeDesktopLauncher wholeDesktop;
     private SessionBrowser sessionBrowser;
     private boolean showingSessions;
     private boolean projectionForeground;
@@ -65,6 +66,7 @@ public final class MainActivity extends Activity {
         getWindow().setDecorFitsSystemWindows(false);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         store = new DesktopStore(this);
+        wholeDesktop = new WholeDesktopLauncher(this);
         backend = NativeDesktopBackend.load(this, store, this::updateConnectionViews,
             this::updateManagementProjection);
         String last = getPreferences(MODE_PRIVATE).getString("selected", null);
@@ -193,6 +195,15 @@ public final class MainActivity extends Activity {
                     select(row.localId);
                     refreshDesktop(row);
                 }).setContentDescription("查看 " + name + " 的会话");
+            }
+            if (canUseDesktop(row) && backend.state(row) != DesktopBackend.State.REVOKED) {
+                boolean configured = wholeDesktop.configured(row.localId);
+                if (configured) {
+                    home.action(card, "控制电脑（RustDesk）", false, () -> wholeDesktop.connect(row.localId))
+                        .setContentDescription("通过 RustDesk 控制 " + name);
+                }
+                home.action(card, configured ? "整机桌面设置" : "配置整机桌面", false,
+                    () -> wholeDesktop.configure(row.localId, name, this::render));
             }
             home.action(card, "改别名", false, () -> editDesktopAlias(row, name))
                 .setContentDescription("打开 " + name + " 的设备设置");

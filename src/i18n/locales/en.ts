@@ -355,6 +355,8 @@ export default {
   newSessionRestorePending: "Continue to choose and confirm the session to restore.",
   newSessionNativePicker: "CLI’s own restore picker",
   newSessionById: "Restore by Session ID",
+  newSessionAntigravityContinue: "Continue latest Antigravity conversation",
+  newSessionAntigravityContinueHint: "Antigravity chooses the latest conversation for its active workspace and may open a new one if it cannot resume it.",
   newSessionName: "Session name (optional)",
   newSessionDeveloperOptions: "Developer options",
   newSessionUseRaw: "Use raw arguments",

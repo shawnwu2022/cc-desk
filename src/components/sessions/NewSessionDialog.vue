@@ -9,12 +9,12 @@ import AppButton from '@/components/ui/AppButton.vue'
 import AppInput from '@/components/ui/AppInput.vue'
 import AppSelect from '@/components/ui/AppSelect.vue'
 import InlineNotice from '@/components/ui/InlineNotice.vue'
-import { useNewSessionDraftStore, type NewSessionStartMode } from '@/stores/newSessionDraft'
+import { useNewSessionDraftStore, type NewSessionRestoreMode } from '@/stores/newSessionDraft'
 import { useCliProfilesStore } from '@/stores/cliProfiles'
 import { useCliSupportStore } from '@/stores/cliSupport'
 import type { CreateUnifiedSessionInput, UnifiedCliKind, UnifiedProjectIdentity } from '@/types/unifiedSession'
 const props = withDefaults(defineProps<{ active?: boolean }>(), { active: true })
-const emit = defineEmits<{ create: [input: CreateUnifiedSessionInput]; restore: [request: { project: UnifiedProjectIdentity; cli: UnifiedCliKind; mode: Exclude<NewSessionStartMode, 'new'>; launchConfigId?: string; launchConfigRevision?: string }] }>()
+const emit = defineEmits<{ create: [input: CreateUnifiedSessionInput]; restore: [request: { project: UnifiedProjectIdentity; cli: UnifiedCliKind; mode: NewSessionRestoreMode; launchConfigId?: string; launchConfigRevision?: string }] }>()
 const { t } = useI18n()
 const draft = useNewSessionDraftStore()
 const profiles = useCliProfilesStore()
@@ -36,6 +36,7 @@ const permissionText = computed(() => draft.rawEnabled && draft.startMode === 'n
 const startModeOptions = computed(() => [
   { value: 'new', label: t('newSession') }, ...(draft.cli === 'antigravity' ? [] : [{ value: 'history', label: t('newSessionRestore') }]),
   ...(draft.cli === 'opencode' || draft.cli === 'antigravity' ? [] : [{ value: 'resume-picker', label: t('newSessionNativePicker') }]),
+  ...(draft.cli === 'antigravity' ? [{ value: 'continue-recent', label: t('newSessionAntigravityContinue') }] : []),
   { value: 'resume-id', label: t('newSessionById') },
 ])
 watch(() => [props.active, draft.visible], ([active]) => { if (!active) draft.visible = false }, { flush: 'sync', immediate: true })
@@ -45,6 +46,7 @@ watch(() => draft.cli, cli => {
   // opencode 无原生 picker（后端 UNSUPPORTED_ACTION）；切到 opencode 时不得残留该模式。
   if (cli === 'antigravity' && (draft.startMode === 'history' || draft.startMode === 'resume-picker')) draft.startMode = 'new'
   if (cli === 'opencode' && draft.startMode === 'resume-picker') draft.startMode = 'new'
+  if (cli !== 'antigravity' && draft.startMode === 'continue-recent') draft.startMode = 'new'
 })
 function format(value: string) { try { draft.setArgvFormat(value as 'lines' | 'json'); error.value = '' } catch { error.value = 'newSessionArgvFormatError' } }
 function submit() {
@@ -53,7 +55,7 @@ function submit() {
   // 提交前按支持开关再拦一次。
   if (!support.isEnabled(draft.cli)) return
   try {
-    if (draft.startMode !== 'new') emit('restore', { project: { ...draft.project }, cli: draft.cli, mode: draft.startMode, ...(draft.launchConfigId && selected.value ? { launchConfigId: selected.value.id, launchConfigRevision: selected.value.revision } : {}) })
+    if (draft.startMode !== 'new' && draft.startMode !== 'continue-recent') emit('restore', { project: { ...draft.project }, cli: draft.cli, mode: draft.startMode, ...(draft.launchConfigId && selected.value ? { launchConfigId: selected.value.id, launchConfigRevision: selected.value.revision } : {}) })
     else emit('create', draft.toInput())
     draft.visible = false
   } catch { error.value = 'newSessionArgvError' }
@@ -69,7 +71,8 @@ function submit() {
         <AppSelect v-model="draft.launchConfigId" :label="t('newSessionConfiguration')" :options="configurations" />
         <div class="ui-field"><span class="ui-field-label">{{ t('newSessionPermissions') }}</span><p>{{ permissionText }}</p><p v-if="!draft.rawEnabled || draft.startMode !== 'new'">{{ t('newSessionPermissionsHint') }}</p></div>
         <InlineNotice v-if="!selected && draft.startMode === 'new'" :message="t('newSessionSafeDefaultHint')" />
-        <InlineNotice v-if="draft.startMode !== 'new'" :message="t('newSessionRestorePending')" />
+        <InlineNotice v-if="draft.startMode === 'continue-recent'" :message="t('newSessionAntigravityContinueHint')" />
+        <InlineNotice v-else-if="draft.startMode !== 'new'" :message="t('newSessionRestorePending')" />
       </fieldset>
       <details><summary>{{ t('newSessionMoreOptions') }}</summary><AppInput v-model="draft.title" :label="t('newSessionName')" /></details>
       <details v-if="draft.startMode === 'new'"><summary>{{ t('newSessionDeveloperOptions') }}</summary>

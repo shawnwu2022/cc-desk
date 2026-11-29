@@ -39,6 +39,14 @@ describe('native CLI wire contract', () => {
     expect(() => validateLaunchRequest(invalidAction)).toThrow('INVALID_REQUEST:action.kind')
   })
 
+  it('Antigravity_WireContinueOnlyForAgY_001', () => {
+    const request = { ...clone(goldens.validLaunchRequests[0].value), action: { kind: 'continue-recent' } }
+    expect(validateLaunchRequest({ ...request, cli: 'antigravity' }).action).toEqual(request.action)
+    for (const cli of ['claude', 'codex', 'opencode', 'shell']) {
+      expect(() => validateLaunchRequest({ ...request, cli })).toThrow('INVALID_REQUEST:action.kind')
+    }
+  })
+
   it('D05_Wire_RejectsInvalidGenerationAndDimensions_04', () => {
     for (const generation of [-1, 1.5, 4294967296]) {
       const request = clone(goldens.validLaunchRequests[0].value) as Record<string, unknown>

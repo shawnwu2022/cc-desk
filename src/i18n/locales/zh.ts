@@ -355,6 +355,8 @@ export default {
   newSessionRestorePending: "继续后可选择并确认要恢复的会话。",
   newSessionNativePicker: "CLI 原生恢复列表",
   newSessionById: "按 Session ID 恢复",
+  newSessionAntigravityContinue: "继续最近的 Antigravity 会话",
+  newSessionAntigravityContinueHint: "由 Antigravity 查找其当前工作区的最近会话。无法继续时，Antigravity 可能新建会话。",
   newSessionName: "会话名称（可选）",
   newSessionDeveloperOptions: "开发者选项",
   newSessionUseRaw: "使用原始参数",

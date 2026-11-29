@@ -9,6 +9,7 @@ import { useI18n } from 'vue-i18n'
 import AppButton from '@/components/ui/AppButton.vue'
 import AppInput from '@/components/ui/AppInput.vue'
 import AppSelect from '@/components/ui/AppSelect.vue'
+import WholeDesktopSetup from './WholeDesktopSetup.vue'
 import { DESKTOP_PAIRING_PORT, type ApprovedDevice, type DesktopPairingPort, type PairingSnapshot, type PendingPairing, type SetupResult, type VerifiedPairing } from './desktopPairingPort'
 
 const { t } = useI18n()
@@ -52,7 +53,7 @@ const enableControl = ref(false)
 const shareChoices = computed(() => [...tabs.tabs.values()]
   .filter(tab => tab.status === 'running' && tab.runId && tab.generation > 0)
   .map((tab, index) => ({ id: tab.tabId + ':' + tab.generation, title: tab.title, runId: tab.runId, generation: tab.generation,
-    label: ({ codex: 'Codex', claude: 'Claude', opencode: 'OpenCode' } as Record<string, string>)[tab.cli] + ' ' + (index + 1) })))
+    label: ({ codex: 'Codex', claude: 'Claude', opencode: 'OpenCode', antigravity: 'AGY' } as Record<string, string>)[tab.cli] + ' ' + (index + 1) })))
 function shareWith(device: ApprovedDevice) {
   const selected = selectedShares.value.map(id => shareChoices.value.find(choice => choice.id === id))
   if (selected.length === 0 || selected.length > 4 || selected.some(choice => !choice)) return
@@ -378,6 +379,7 @@ function cancel() {
 <template>
   <section class="remote-connections" data-remote-connections :aria-label="t('remoteConnections')">
     <h2 class="remote-title">{{ t('remoteConnections') }}</h2>
+    <WholeDesktopSetup />
     <p v-if="!port" role="status">{{ t('remotePairingUnavailable') }}</p>
     <section v-else class="pairing" :aria-label="t('remotePairingTitle')">
       <h2>{{ t('remotePairingTitle') }}</h2>

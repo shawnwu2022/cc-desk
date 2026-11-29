@@ -4,6 +4,20 @@
 
 <!-- Generated from docs/release-notes.json by node scripts/release-notes.js docs. -->
 
+## [0.28.0-rc.9]
+
+整机桌面
+- Windows「设置 → 远程连接」提供自建 RustDesk 设置指引。Android 可从已配对电脑的设备卡片打开经签名校验的官方 RustDesk。两端需安装 RustDesk，桌面画面和键鼠操作不内嵌在 CC Desk。
+- 整机访问由 RustDesk 单独授权和撤销。移除入口或撤销 CC Desk 配对不会撤销 RustDesk 权限；CC Desk 不存储桌面访问密码。
+
+Antigravity CLI
+- 默认关闭。启用后可新建会话、按 ID 恢复，或继续当前工作区最近的会话。没有可恢复会话时，AGY 可能打开新会话。
+- 既有 CC Desk 会话权限不变，不把 AGY 的私有历史导入远程会话目录。
+
+测试范围
+- 同次测试版本包含 Windows、macOS、Linux 与签名 Android ARM64 APK。稳定频道及现用 CC Desk 中转不变。
+- 未进行手机与 Windows 的真实无人值守操控、重连和撤销联测，未验证 AGY 登录后的真实会话恢复。
+
 ## [0.28.0-rc.8]
 
 远程连接

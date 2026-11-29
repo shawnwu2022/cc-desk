@@ -26,7 +26,8 @@ function readPreferences(): Preferences {
 export function argvFromLines(value: string): string[] {
   return value === '' ? [] : value.replace(/\r\n/g, '\n').split('\n')
 }
-export type NewSessionStartMode = 'new' | 'history' | 'resume-picker' | 'resume-id'
+export type NewSessionRestoreMode = 'history' | 'resume-picker' | 'resume-id'
+export type NewSessionStartMode = 'new' | 'continue-recent' | NewSessionRestoreMode
 
 /** UI draft and configuration preparation only; no process launch or permission override. */
 export const useNewSessionDraftStore = defineStore('new-session-draft', () => {
@@ -135,14 +136,15 @@ export const useNewSessionDraftStore = defineStore('new-session-draft', () => {
   }
   function toInput(): CreateUnifiedSessionInput {
     if (!project.value) throw new Error('PROJECT_REQUIRED')
-    if (startMode.value !== 'new') throw new Error('RESTORE_FLOW_REQUIRED')
+    const continueRecent = startMode.value === 'continue-recent' && cli.value === 'antigravity'
+    if (startMode.value !== 'new' && !continueRecent) throw new Error('RESTORE_FLOW_REQUIRED')
     const selected = launchConfigId.value ? profiles.profile(launchConfigId.value) : projects.loaded ? preferred(project.value, cli.value) : null
     if (launchConfigId.value && selected?.cli !== cli.value) throw new Error('PROFILE_CLI_MISMATCH')
-    const args = rawEnabled.value ? argv() : null
+    const args = startMode.value === 'new' && rawEnabled.value ? argv() : null
     if (args?.some(value => value.includes('\0'))) throw new Error('INVALID_RAW_ARGV_JSON')
     return { ...project.value, cli: cli.value, title: title.value.trim() || undefined,
       ...(selected ? { launchConfigId: selected.id, launchConfigRevision: selected.revision } : {}),
-      action: args ? { kind: 'raw', argv: args } : { kind: 'new' } }
+      action: args ? { kind: 'raw', argv: args } : { kind: continueRecent ? 'continue-recent' : 'new' } }
   }
   async function prepareInput(input: CreateUnifiedSessionInput): Promise<CreateUnifiedSessionInput> {
     try {

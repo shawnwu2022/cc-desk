@@ -1439,6 +1439,7 @@ fn Antigravity_ExplicitNativeActions_001() {
     for (action, expected) in [
         (LaunchAction::New, words(&[])),
         (resume(LOCATOR), words(&["--conversation", LOCATOR])),
+        (LaunchAction::ContinueRecent, words(&["--continue"])),
     ] {
         let mut fixture = Fixture::new(cli, action);
         fixture.profile.default_args = Override::Set(vec!["--model".into(), "chosen-model".into()]);
@@ -1454,6 +1455,16 @@ fn Antigravity_ExplicitNativeActions_001() {
 
 #[test]
 fn Antigravity_UnsupportedCapabilitiesStayClosed_002() {
+    for cli in [
+        CliKind::Claude,
+        CliKind::Codex,
+        CliKind::Opencode,
+        CliKind::Shell,
+    ] {
+        let mut fixture = Fixture::new(cli, LaunchAction::New);
+        fixture.request.action = LaunchAction::ContinueRecent;
+        assert!(fixture.request.validate().is_err());
+    }
     let cli: CliKind = serde_json::from_str("\"antigravity\"").unwrap();
     for action in [
         picker(ResumeScope::CurrentProject),

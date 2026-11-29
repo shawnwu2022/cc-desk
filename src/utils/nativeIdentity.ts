@@ -69,6 +69,7 @@ function validateLaunchAction(value: unknown): LaunchAction {
 
   switch (kind) {
     case 'new':
+    case 'continue-recent':
       return { kind }
     case 'resume-picker':
       return { kind, scope: validateResumeScope(action.scope) }
@@ -99,7 +100,9 @@ export function validateLaunchRequest(value: unknown): LaunchRequest {
   )
   parseU64(expectedProfileRevision)
 
+  const cli = validateCliKind(request.cli)
   const action = validateLaunchAction(request.action)
+  if (action.kind === 'continue-recent' && cli !== 'antigravity') invalid('action.kind')
   const extraArgs = requireStringArray(request.extraArgs, 'extraArgs')
   if (action.kind === 'raw' && extraArgs.length !== 0) invalid('extraArgs')
 
@@ -110,7 +113,7 @@ export function validateLaunchRequest(value: unknown): LaunchRequest {
     generation: requireInteger(request.generation, 'generation', 0, MAX_U32),
     profileId: requireString(request.profileId, 'profileId'),
     expectedProfileRevision,
-    cli: validateCliKind(request.cli),
+    cli,
     launchCwd: requireString(request.launchCwd, 'launchCwd'),
     action,
     extraArgs,

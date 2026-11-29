@@ -6,6 +6,7 @@ export type ResumeScope = 'current-project' | 'all'
 
 export type LaunchAction =
   | { kind: 'new' }
+  | { kind: 'continue-recent' }
   | { kind: 'resume-picker'; scope: ResumeScope }
   | { kind: 'resume-id'; nativeSessionId: string }
   | { kind: 'raw'; argv: string[] }
