@@ -355,8 +355,15 @@ pub async fn archive_session(
     project_path: String,
     session_id: String,
 ) -> Result<ProjectsState, String> {
-    apply_projects_state_blocking(move |s| apply_archive_session(s, &project_path, &session_id))
-        .await
+    spawn_blocking_locked(move |d, l| {
+        #[cfg(all(windows, feature = "remote-observer"))]
+        let _catalogue_mutation =
+            crate::remote_catalogue_snapshot::production_fence().begin_mutation();
+        crate::store::with_projects_state_locked(d, l, move |s| {
+            apply_archive_session(s, &project_path, &session_id)
+        })
+    })
+    .await
 }
 
 /// 恢复会话（锁内从数组移除，空数组清理 key；未存档幂等）
@@ -365,8 +372,15 @@ pub async fn restore_session(
     project_path: String,
     session_id: String,
 ) -> Result<ProjectsState, String> {
-    apply_projects_state_blocking(move |s| apply_restore_session(s, &project_path, &session_id))
-        .await
+    spawn_blocking_locked(move |d, l| {
+        #[cfg(all(windows, feature = "remote-observer"))]
+        let _catalogue_mutation =
+            crate::remote_catalogue_snapshot::production_fence().begin_mutation();
+        crate::store::with_projects_state_locked(d, l, move |s| {
+            apply_restore_session(s, &project_path, &session_id)
+        })
+    })
+    .await
 }
 
 /// 设别名（锁内校验 + 删 canonical 等价 key + 非空 set / 空 clear）
@@ -442,6 +456,9 @@ pub async fn delete_sessions(
     session_ids: Vec<String>,
 ) -> Result<ProjectsState, String> {
     tokio::task::spawn_blocking(move || {
+        #[cfg(all(windows, feature = "remote-observer"))]
+        let _catalogue_mutation =
+            crate::remote_catalogue_snapshot::production_fence().begin_mutation();
         let (data, lock) = crate::store::data_and_lock_paths()?;
         let root = crate::store::claude_projects_root()?;
         crate::store::delete_sessions_inner(&data, &lock, &root, &project_path, &session_ids)

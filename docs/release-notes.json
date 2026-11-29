@@ -1,6 +1,10 @@
 {
   "schemaVersion": 1,
   "releases": {
+    "0.28.0-rc.12": {
+      "en": "Remote session list\n\n- Ordinary mobile refresh reads the desktop's published session list instead of scanning history on demand. The desktop refreshes it in the background. A first-time load distinguishes preparing from an empty session list.\n- Pairing and permissions are unchanged. Use matching desktop and Android test builds. No physical-phone or production-relay acceptance was performed.",
+      "zh": "远程会话列表\n\n- 手机刷新普通共享会话只读取桌面已生成的列表，不再触发或等待历史扫描。桌面在后台更新列表；首次未就绪会显示准备中，不会显示成空列表。\n- 不改变配对和权限。请使用同版本桌面端和 Android 测试包。未做手机真机或生产中转联测。"
+    },
     "0.28.0-rc.11": {
       "en": "Remote session list\n\n- Fixed a premature disconnect when a desktop takes more than five seconds to read the shared session list. Pairing and permissions are unchanged. Use matching desktop and Android builds.\n- Isolated transport regression passed. No physical-phone or production-relay acceptance.",
       "zh": "远程会话列表\n\n- 修复桌面读取共享会话超过 5 秒时连接提前关闭的问题。配对和权限不变，请使用同版本桌面端与 Android APK。\n- 隔离通道回归通过，尚未做手机真机或生产中转联测。"

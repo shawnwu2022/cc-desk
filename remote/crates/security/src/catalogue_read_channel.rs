@@ -27,6 +27,7 @@ pub struct CataloguePair {
 pub enum ReadError {
     Transport,
     Denied,
+    Preparing,
     Timeout,
     Cancelled,
     InvalidMessage,
@@ -43,6 +44,12 @@ struct Query {
 struct Reply {
     mode: ListMode,
     rows: Vec<DisplayRow>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    preparing: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 async fn bounded<T>(
@@ -160,11 +167,16 @@ where
         serde_json::from_slice(&bounded(end, &mut cancel, receive(&mut channel._io, 128)).await?)
             .map_err(|_| ReadError::InvalidMessage)?;
     require_current(end, &mut cancel, current(pair)).await?;
-    let rows = bounded(end, &mut cancel, list(query.mode)).await?;
+    let (rows, preparing) = match bounded(end, &mut cancel, list(query.mode)).await {
+        Ok(rows) => (rows, false),
+        Err(ReadError::Preparing) if query.mode == ListMode::Sessions => (Vec::new(), true),
+        Err(error) => return Err(error),
+    };
     validate_rows(query.mode, &rows)?;
     let bytes = serde_json::to_vec(&Reply {
         mode: query.mode,
         rows,
+        preparing,
     })
     .map_err(|_| ReadError::InvalidMessage)?;
     require_current(end, &mut cancel, current(pair)).await?;
@@ -245,7 +257,9 @@ where
         &bounded(end, &mut cancel, receive(&mut channel._io, MAX_BYTES)).await?,
     )
     .map_err(|_| ReadError::InvalidMessage)?;
-    if reply.mode != mode {
+    if reply.mode != mode
+        || (reply.preparing && (mode != ListMode::Sessions || !reply.rows.is_empty()))
+    {
         return Err(ReadError::InvalidMessage);
     }
     validate_rows(mode, &reply.rows)?;
@@ -271,7 +285,11 @@ where
         }
     })
     .await?;
-    Ok(reply.rows)
+    if reply.preparing {
+        Err(ReadError::Preparing)
+    } else {
+        Ok(reply.rows)
+    }
 }
 
 #[cfg(test)]
@@ -341,6 +359,36 @@ mod tests {
         assert_eq!(result, Ok(()));
         assert_eq!(rows.unwrap(), vec![expected]);
         assert!(serde_json::from_str::<Query>(r#"{"mode":"archived","action":"resume"}"#).is_err());
+    }
+
+    #[tokio::test]
+    async fn preparing_is_authenticated_and_not_an_empty_catalogue() {
+        let (host, host_pin, client, client_pin, pair) = identities();
+        let (a, b) = tokio::io::duplex(8192);
+        let (_ha, hc) = crate::cancellation();
+        let (_ca, cc) = crate::cancellation();
+        let (host, phone) = tokio::join!(
+            serve(
+                Unbound::new(a),
+                host,
+                client_pin,
+                pair,
+                hc,
+                |_| std::future::ready(true),
+                |_| std::future::ready(Err(ReadError::Preparing)),
+            ),
+            fetch(
+                Unbound::new(b),
+                client,
+                host_pin,
+                pair,
+                cc,
+                ListMode::Sessions,
+                LIMIT
+            )
+        );
+        assert_eq!(host, Ok(()));
+        assert_eq!(phone, Err(ReadError::Preparing));
     }
 
     #[tokio::test]

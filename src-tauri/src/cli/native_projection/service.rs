@@ -964,6 +964,17 @@ impl ProjectionService {
 
     #[cfg(all(windows, feature = "remote-observer"))]
     #[allow(dead_code)]
+    pub(crate) fn check_retained_remote_catalogue(
+        &self,
+        caller: &CallerIdentity,
+        retained: &super::catalogue_history_source::RetainedHistory,
+    ) -> Result<(), SafeError> {
+        self.launch.registry().check_caller(caller)?;
+        self.registry
+            .check_source(&owner(caller), retained.source())
+    }
+
+    #[cfg(all(windows, feature = "remote-observer"))]
     pub(crate) fn read_remote_catalogue_source(
         &self,
         caller: &CallerIdentity,

@@ -68,6 +68,8 @@ pub(crate) fn decode_stop_query(body: &InvokeBody) -> Result<(String, RunKey), S
 }
 
 pub(crate) struct NativeRuntime {
+    #[cfg(all(windows, feature = "remote-observer"))]
+    pub(crate) catalogue_fence: Arc<crate::remote_catalogue_snapshot::Fence>,
     #[cfg(all(windows, feature = "remote-host"))]
     owned_job_starts: Arc<crate::platform::owned_job_launch::OwnedJobLaunchSlot>,
     pub(super) service: Arc<LaunchService>,
@@ -108,6 +110,8 @@ impl NativeRuntime {
             projections: Arc::new(super::native_projection::service::ProjectionService::new(
                 service.clone(),
             )),
+            #[cfg(all(windows, feature = "remote-observer"))]
+            catalogue_fence: crate::remote_catalogue_snapshot::production_fence(),
             service,
             binding: Mutex::new(None),
             initialized: AtomicBool::new(false),
@@ -427,7 +431,11 @@ impl NativeRuntime {
         query.validate()?;
         let service = self.projections.clone();
         let admitted = caller.clone();
+        #[cfg(all(windows, feature = "remote-observer"))]
+        let catalogue_fence = self.catalogue_fence.clone();
         let result = tauri::async_runtime::spawn_blocking(move || {
+            #[cfg(all(windows, feature = "remote-observer"))]
+            let _catalogue_mutation = catalogue_fence.begin_mutation();
             super::activity_diagnostics::observe(
                 trace.as_ref(),
                 super::activity_diagnostics::Stage::Backend,
@@ -474,7 +482,11 @@ impl NativeRuntime {
         query.validate()?;
         let service = self.projections.clone();
         let admitted = caller.clone();
+        #[cfg(all(windows, feature = "remote-observer"))]
+        let catalogue_fence = self.catalogue_fence.clone();
         let result = tauri::async_runtime::spawn_blocking(move || {
+            #[cfg(all(windows, feature = "remote-observer"))]
+            let _catalogue_mutation = catalogue_fence.begin_mutation();
             service.set_opencode_archive(&admitted, query)
         })
         .await
@@ -504,7 +516,11 @@ impl NativeRuntime {
         let mutating = query.action != "list";
         let service = self.projections.clone();
         let admitted = caller.clone();
+        #[cfg(all(windows, feature = "remote-observer"))]
+        let catalogue_fence = self.catalogue_fence.clone();
         let result = tauri::async_runtime::spawn_blocking(move || {
+            #[cfg(all(windows, feature = "remote-observer"))]
+            let _catalogue_mutation = mutating.then(|| catalogue_fence.begin_mutation());
             super::activity_diagnostics::observe(
                 trace.as_ref(),
                 super::activity_diagnostics::Stage::Backend,
@@ -540,7 +556,11 @@ impl NativeRuntime {
         query.validate()?;
         let service = self.projections.clone();
         let admitted = caller.clone();
+        #[cfg(all(windows, feature = "remote-observer"))]
+        let catalogue_fence = self.catalogue_fence.clone();
         let result = tauri::async_runtime::spawn_blocking(move || {
+            #[cfg(all(windows, feature = "remote-observer"))]
+            let _catalogue_mutation = catalogue_fence.begin_mutation();
             super::activity_diagnostics::observe(
                 trace.as_ref(),
                 super::activity_diagnostics::Stage::Backend,
@@ -566,7 +586,11 @@ impl NativeRuntime {
         query.validate()?;
         let service = self.projections.clone();
         let admitted = caller.clone();
+        #[cfg(all(windows, feature = "remote-observer"))]
+        let catalogue_fence = self.catalogue_fence.clone();
         let result = tauri::async_runtime::spawn_blocking(move || {
+            #[cfg(all(windows, feature = "remote-observer"))]
+            let _catalogue_mutation = catalogue_fence.begin_mutation();
             super::activity_diagnostics::observe(
                 trace.as_ref(),
                 super::activity_diagnostics::Stage::Backend,
@@ -631,7 +655,11 @@ impl NativeRuntime {
         let service = self.service.clone();
         let admitted = caller.clone();
         let projections = self.projections.clone();
+        #[cfg(all(windows, feature = "remote-observer"))]
+        let catalogue_fence = self.catalogue_fence.clone();
         tauri::async_runtime::spawn_blocking(move || {
+            #[cfg(all(windows, feature = "remote-observer"))]
+            let _catalogue_mutation = catalogue_fence.begin_mutation();
             // 恢复前必须收敛同一物理根的旧归档未知写，不能凭前端普通历史读取放行。
             super::activity_diagnostics::observe(
                 trace.as_ref(),
@@ -720,7 +748,20 @@ impl NativeRuntime {
     }
 
     #[cfg(all(windows, feature = "remote-observer"))]
-    pub(crate) fn read_owner_ordinary_catalogue(
+    pub(crate) fn check_owner_catalogue_sources(
+        &self,
+        caller: &CallerIdentity,
+        portfolio: &ManagementPortfolio,
+    ) -> Result<(), SafeError> {
+        for retained in &portfolio.sources {
+            self.projections
+                .check_retained_remote_catalogue(caller, retained)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(all(windows, feature = "remote-observer"))]
+    pub(crate) fn build_owner_ordinary_catalogue(
         &self,
         caller: &CallerIdentity,
         portfolio: &ManagementPortfolio,

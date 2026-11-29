@@ -24,6 +24,8 @@ mod remote_client_ipc;
 mod remote_host;
 #[cfg(feature = "remote-host")]
 mod remote_host_approval;
+#[cfg(all(windows, feature = "remote-observer"))]
+mod remote_catalogue_snapshot;
 #[cfg(all(feature = "remote-host", windows))]
 mod remote_host_configuration;
 #[cfg(feature = "remote-host")]

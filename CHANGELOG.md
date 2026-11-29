@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.28.0-rc.12] - 2026-11-29
+
+### Changed
+
+- Serve the ordinary remote session list from a desktop-published snapshot. Background reconciliation never blocks a phone refresh; Android distinguishes a preparing snapshot from an empty list. Local archive and delete invalidate older snapshots.
+
+### Validation
+
+- Test channel only. Background scan isolation, stale snapshot rejection, and the pinned catalogue preparation response are verified in automated tests. No physical-phone or production-relay acceptance.
+
+
 ## [0.28.0-rc.11] - 2026-11-29
 
 ### Fixed
