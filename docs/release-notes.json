@@ -1,6 +1,10 @@
 {
   "schemaVersion": 1,
   "releases": {
+    "0.28.0-rc.11": {
+      "en": "Remote session list\n\n- Fixed a premature disconnect when a desktop takes more than five seconds to read the shared session list. Pairing and permissions are unchanged. Use matching desktop and Android builds.\n- Isolated transport regression passed. No physical-phone or production-relay acceptance.",
+      "zh": "远程会话列表\n\n- 修复桌面读取共享会话超过 5 秒时连接提前关闭的问题。配对和权限不变，请使用同版本桌面端与 Android APK。\n- 隔离通道回归通过，尚未做手机真机或生产中转联测。"
+    },
     "0.28.0-rc.10": {
       "en": "Remote connections\n\n- Remember the verified relay address after restarting the desktop app. This does not reopen access or change a phone’s permissions.\n- Share the ordinary catalogue without choosing sessions. Live terminal sharing has a separate control and authorization. Android shows saved computers first, with aliases and desktop setup in the device menu.\n- Android no longer asks for confirmation while automatically refreshing the list. It waits for a fresh signed offer when an old one is about to retire, without resending an action.\n- Shared desktop dialogs avoid repeated style reads while opening and navigating. System confirmation and permissions are unchanged.\n\nTest scope\n\n- Includes the Antigravity CLI and optional RustDesk handoff from RC9. RustDesk handles whole-desktop access independently and is not embedded.\n- Test channel only. Use the matching desktop and signed Android builds. No physical-device or production-relay acceptance was performed.",
       "zh": "远程连接\n\n- 桌面端重启后保留已验证的中继地址，不自动开启远程访问或修改手机权限。\n- 普通会话列表无需逐项选择，终端单独共享有独立入口和授权。Android 优先展示已配对电脑，别名和整机配置移到设备菜单。\n- 手机自动刷新时不再误报需要确认；遇到即将退役的签名邀请时等待新的列表链接，不重发操作。\n- 减少桌面共用弹窗在打开及焦点导航时的重复界面样式读取。系统确认及授权规则不变。\n\n测试范围\n\n- 包含 RC9 的 Antigravity CLI 和可选 RustDesk 入口。整机控制由 RustDesk 独立负责，不内嵌于 CC Desk。\n- 仅测试渠道，请使用同批桌面端及签名 APK。未做手机真机或生产中转联测。"
