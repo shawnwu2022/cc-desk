@@ -426,7 +426,8 @@ public final class MainActivity extends Activity {
 
     private boolean canRefresh(DesktopBackend.State state) {
         return state == DesktopBackend.State.DISCONNECTED || state == DesktopBackend.State.UNAVAILABLE
-            || state == DesktopBackend.State.CATALOGUE_READY;
+            || state == DesktopBackend.State.CATALOGUE_READY
+            || state == DesktopBackend.State.CATALOGUE_PREPARING;
     }
 
     private void loadInitialOrdinarySessions() {
@@ -487,6 +488,7 @@ public final class MainActivity extends Activity {
             case MANAGEMENT_VIEWING:
                 return SessionSearchCoverage.Device.ACTIVE_ONLY;
             case WAITING_FOR_DESKTOP:
+            case CATALOGUE_PREPARING:
             case LOADING_SHARES:
             case AWAITING_OBSERVER:
             case MANAGEMENT_WAITING:
@@ -589,6 +591,9 @@ public final class MainActivity extends Activity {
                 home.body(card, "刷新以检查这台电脑可用的会话。", 15);
                 home.action(card, "刷新这台电脑", false, () -> refreshDesktop(desktop));
                 home.action(card, "查看归档", false, () -> loadArchived(desktop));
+                break;
+            case CATALOGUE_PREPARING:
+                home.action(card, "刷新这台电脑", false, () -> refreshDesktop(desktop));
                 break;
             case CATALOGUE_READY:
                 boolean archiveCatalogue = backend.archiveCatalogue(desktop);
@@ -977,6 +982,7 @@ public final class MainActivity extends Activity {
             case MANAGEMENT_VIEWING: return "原会话已接入";
             case MANAGEMENT_WAITING: return "正在提交管理操作";
             case SHARES_READY: return "共享会话";
+            case CATALOGUE_PREPARING: return "电脑正在准备会话列表";
             case CATALOGUE_READY: return "会话列表（只读）";
             case AWAITING_OBSERVER: return "正在连接会话，请按手机提示确认";
             case OBSERVING: return "会话快照";

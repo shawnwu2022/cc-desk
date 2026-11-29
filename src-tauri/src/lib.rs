@@ -18,6 +18,8 @@ mod logger;
     any(test, feature = "remote-host", feature = "remote-client-ipc")
 ))]
 mod native_crypto;
+#[cfg(all(windows, feature = "remote-observer"))]
+mod remote_catalogue_snapshot;
 #[cfg(feature = "remote-client-ipc")]
 mod remote_client_ipc;
 #[cfg(feature = "remote-host")]

@@ -1288,6 +1288,41 @@ fn paged_source(
     registry.register(g).unwrap()
 }
 #[test]
+fn background_history_keeps_desktop_continuation_and_its_own_receipt() {
+    let t = tempfile::tempdir().unwrap();
+    let registry = ScopeRegistry::new(4);
+    let source = paged_source(t.path(), &registry, Arc::new(AtomicBool::new(true)));
+    let mut desktop = request(source);
+    desktop.limit = 1;
+    let first = registry.read(&owner(), &desktop).unwrap();
+    assert!(first.has_more);
+    let mut background = desktop.clone();
+    // Even identical scope and epoch must not let either reader retire the other.
+    let receipt = super::BackgroundHistory::new(&|| false);
+    assert!(
+        registry
+            .read_background_history(&owner(), &background, &receipt)
+            .unwrap()
+            .has_more
+    );
+    desktop.offset = 1;
+    let continuation = registry.read(&owner(), &desktop).unwrap();
+    assert_eq!(continuation.state, ProjectionState::Ready);
+    assert_eq!(continuation.observed_at, first.observed_at);
+    assert_eq!(continuation.items.len(), 1);
+    background.offset = 1;
+    let second = registry
+        .read_background_history(&owner(), &background, &receipt)
+        .unwrap();
+    assert_eq!(second.state, ProjectionState::Ready);
+    assert_eq!(second.items.len(), 1);
+    let cancelled = super::BackgroundHistory::new(&|| true);
+    assert!(registry
+        .read_background_history(&owner(), &background, &cancelled)
+        .is_err());
+}
+
+#[test]
 fn history_snapshot_fresh_load_never_reuses_prior_items() {
     let t = tempfile::tempdir().unwrap();
     let registry = ScopeRegistry::new(4);
@@ -1590,10 +1625,14 @@ fn old_first_page_retirement_cannot_remove_newer_generation() {
     req.request_epoch = n(10);
     registry.read(&owner(), &req).unwrap();
     assert_eq!(
-        registry
-            .retire_history_pages(&scope, older)
-            .unwrap_err()
-            .code,
+        super::retire_history_pages(
+            &registry.history_pages,
+            &scope.source,
+            &scope.history_generation,
+            older,
+        )
+        .unwrap_err()
+        .code,
         "SOURCE_CHANGED"
     );
     req.offset = 1;

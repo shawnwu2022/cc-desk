@@ -964,15 +964,33 @@ impl ProjectionService {
 
     #[cfg(all(windows, feature = "remote-observer"))]
     #[allow(dead_code)]
+    pub(crate) fn check_retained_remote_catalogue(
+        &self,
+        caller: &CallerIdentity,
+        retained: &super::catalogue_history_source::RetainedHistory,
+    ) -> Result<(), SafeError> {
+        self.launch.registry().check_caller(caller)?;
+        self.registry
+            .check_source(&owner(caller), retained.source())
+    }
+
+    #[cfg(all(windows, feature = "remote-observer"))]
     pub(crate) fn read_remote_catalogue_source(
         &self,
         caller: &CallerIdentity,
         retained: &super::catalogue_history_source::RetainedHistory,
         epoch: crate::cli::types::WireU64,
         check_pair: impl Fn() -> Result<(), SafeError>,
+        background_cancelled: Option<&dyn Fn() -> bool>,
     ) -> Result<Vec<cc_desk_remote_security::session_catalogue::SourceRow>, SafeError> {
         Ok(self
-            .read_remote_scoped_history(caller, retained, epoch, check_pair)?
+            .read_remote_history_with_lane(
+                caller,
+                retained,
+                epoch,
+                check_pair,
+                background_cancelled,
+            )?
             .into_iter()
             .map(|row| row.display)
             .collect())
@@ -986,7 +1004,20 @@ impl ProjectionService {
         epoch: crate::cli::types::WireU64,
         check_pair: impl Fn() -> Result<(), SafeError>,
     ) -> Result<Vec<super::catalogue_history_source::ScopedHistoryRow>, SafeError> {
+        self.read_remote_history_with_lane(caller, retained, epoch, check_pair, None)
+    }
+
+    #[cfg(all(windows, feature = "remote-observer"))]
+    fn read_remote_history_with_lane(
+        &self,
+        caller: &CallerIdentity,
+        retained: &super::catalogue_history_source::RetainedHistory,
+        epoch: crate::cli::types::WireU64,
+        check_pair: impl Fn() -> Result<(), SafeError>,
+        background_cancelled: Option<&dyn Fn() -> bool>,
+    ) -> Result<Vec<super::catalogue_history_source::ScopedHistoryRow>, SafeError> {
         let caller_owner = owner(caller);
+        let background = background_cancelled.map(super::registry::BackgroundHistory::new);
         let snapshot = || -> Result<Option<super::catalogue_history_source::ClaudeArchiveSnapshot>,SafeError> {
             if retained.source().cli != CliKind::Claude {return Ok(None);}
             use super::catalogue_history_source::{ClaudeArchiveProject,ClaudeArchiveSnapshot};
@@ -1016,7 +1047,13 @@ impl ProjectionService {
             },
             // Local history read also reconciles the archive mutation journal.
             // The paired read must not invoke that local recovery side effect.
-            |request| self.registry.read(&caller_owner, request),
+            |request| match &background {
+                Some(receipt) => {
+                    self.registry
+                        .read_background_history(&caller_owner, request, receipt)
+                }
+                None => self.registry.read(&caller_owner, request),
+            },
             before.as_ref(),
         )?;
         check_pair()?;

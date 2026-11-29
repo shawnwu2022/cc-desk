@@ -4,6 +4,13 @@
 
 <!-- Generated from docs/release-notes.json by node scripts/release-notes.js docs. -->
 
+## [0.28.0-rc.12]
+
+Remote session list
+
+- Ordinary mobile refresh reads the desktop's published session list instead of scanning history on demand. The desktop refreshes it in the background. A first-time load distinguishes preparing from an empty session list.
+- Pairing and permissions are unchanged. Use matching desktop and Android test builds. No physical-phone or production-relay acceptance was performed.
+
 ## [0.28.0-rc.11]
 
 Remote session list

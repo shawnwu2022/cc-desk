@@ -47,6 +47,7 @@ enum Phase {
     Waiting,
     Viewing(ObserverHandle),
     Catalogue(Vec<DisplayRow>),
+    CataloguePreparing,
     ManagementInventory(Vec<security::session_management_channel::ManagementRow>),
     ManagementProjection(String),
     Management(security::session_management_channel::ManagementOutcome),
@@ -145,6 +146,7 @@ pub(crate) fn state(id: i64) -> i32 {
             Phase::Management(_) => 7,
             Phase::ManagementInventory(_) => 8,
             Phase::ManagementProjection(_) => 9,
+            Phase::CataloguePreparing => 10,
         })
         .unwrap_or(0)
 }
@@ -419,7 +421,7 @@ async fn fetch_published_catalogue(
     relay_expiry: u64,
     identity: LocalIdentity,
     stop: &mut watch::Receiver<bool>,
-) -> Option<Vec<DisplayRow>> {
+) -> Option<Result<Vec<DisplayRow>, security::catalogue_read_channel::ReadError>> {
     let mut nonce = [0; 16];
     SystemRandom::new().fill(&mut nonce).ok()?;
     if nonce == [0; 16] || relay_expiry <= now()? {
@@ -491,8 +493,7 @@ async fn fetch_published_catalogue(
                 token,
                 offer.mode(),
             )
-            .await
-            .ok();
+            .await;
         let _ = done.send(());
         rows
     };
@@ -513,7 +514,7 @@ async fn fetch_published_catalogue(
     if *stop.borrow() || stop.has_changed().is_err() {
         None
     } else {
-        rows
+        Some(rows)
     }
 }
 
@@ -670,7 +671,14 @@ fn run(
                 if !all_retired {
                     return None;
                 }
-                publish(&p, &stop, Phase::Catalogue(rows?))?;
+                let phase = match rows? {
+                    Ok(rows) => Phase::Catalogue(rows),
+                    Err(security::catalogue_read_channel::ReadError::Preparing) => {
+                        Phase::CataloguePreparing
+                    }
+                    Err(_) => return None,
+                };
+                publish(&p, &stop, phase)?;
                 return Some(());
             }
         }

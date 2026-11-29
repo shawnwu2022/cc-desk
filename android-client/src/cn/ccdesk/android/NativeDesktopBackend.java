@@ -430,6 +430,9 @@ final class NativeDesktopBackend implements DesktopBackend {
                     c.state = State.CATALOGUE_READY;
                     changed();
                     return;
+                case 10:
+                    stopObserver(c, State.CATALOGUE_PREPARING);
+                    return;
                 case 5:
                     c.observer = nativeShareObserverHandle(owner);
                     if (c.observer == 0) { stopObserver(c, State.UNAVAILABLE); return; }

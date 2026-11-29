@@ -347,6 +347,24 @@ struct State {
     next_epoch: u64,
     scopes: std::collections::BTreeMap<String, Arc<Scope>>,
 }
+/// A background read owns its continuation and cannot retire desktop pages.
+pub(super) struct BackgroundHistory<'a> {
+    generation: std::sync::atomic::AtomicU64,
+    pages: std::sync::Mutex<Vec<Arc<HistorySnapshot>>>,
+    cancelled: &'a dyn Fn() -> bool,
+}
+
+impl<'a> BackgroundHistory<'a> {
+    #[cfg(any(test, all(windows, feature = "remote-observer")))]
+    pub(super) fn new(cancelled: &'a dyn Fn() -> bool) -> Self {
+        Self {
+            generation: Default::default(),
+            pages: Default::default(),
+            cancelled,
+        }
+    }
+}
+
 pub(crate) struct ScopeRegistry {
     state: std::sync::Mutex<State>,
     capacity: usize,
@@ -908,6 +926,28 @@ impl ScopeRegistry {
         owner: &Owner,
         request: &ReadRequest,
     ) -> Result<ProjectionResult, SafeError> {
+        self.read_projection(owner, request, None)
+    }
+
+    #[cfg(any(test, all(windows, feature = "remote-observer")))]
+    pub(super) fn read_background_history(
+        &self,
+        owner: &Owner,
+        request: &ReadRequest,
+        receipt: &BackgroundHistory<'_>,
+    ) -> Result<ProjectionResult, SafeError> {
+        if request.resource_kind != ResourceKind::History {
+            return Err(safe("FORBIDDEN"));
+        }
+        self.read_projection(owner, request, Some(receipt))
+    }
+
+    fn read_projection(
+        &self,
+        owner: &Owner,
+        request: &ReadRequest,
+        background: Option<&BackgroundHistory<'_>>,
+    ) -> Result<ProjectionResult, SafeError> {
         use super::wire::ProjectionState;
         use std::sync::atomic::Ordering;
         request.validate()?;
@@ -925,10 +965,15 @@ impl ScopeRegistry {
         if scope.source != request.source {
             return Err(safe("SCOPE_STALE"));
         }
-        // Two scans per runtime: a blocked native filesystem cannot allocate an unbounded queue of scans.
+        let (generation_counter, history_pages) = match background {
+            Some(receipt) => (&receipt.generation, &receipt.pages),
+            None => (&scope.history_generation, &self.history_pages),
+        };
+        // Never let background reads occupy both slots. Desktop reads keep their existing limit.
+        let read_limit = if background.is_some() { 1 } else { 2 };
         self.reading
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-                if n < 2 {
+                if n < read_limit {
                     Some(n + 1)
                 } else {
                     None
@@ -943,27 +988,31 @@ impl ScopeRegistry {
         }
         let _permit = Permit(&self.reading);
         let g = &scope.grant;
+        let check = || {
+            if background.is_some_and(|receipt| (receipt.cancelled)()) {
+                return Err("SOURCE_CANCELLED");
+            }
+            (g.check)()
+        };
         let history_generation = if request.resource_kind == ResourceKind::History {
             Some(if request.offset == 0 {
-                scope
-                    .history_generation
+                generation_counter
                     .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
                         value.checked_add(1)
                     })
                     .map_err(|_| safe("SCOPE_EPOCH_EXHAUSTED"))?
                     + 1
             } else {
-                scope.history_generation.load(Ordering::SeqCst)
+                generation_counter.load(Ordering::SeqCst)
             })
         } else {
             None
         };
         // Claim the generation before any possibly blocking authority check.
-        (scope.grant.check)().map_err(safe)?;
+        check().map_err(safe)?;
         let continuation = if request.resource_kind == ResourceKind::History && request.offset != 0
         {
-            let pages = self
-                .history_pages
+            let pages = history_pages
                 .lock()
                 .map_err(|_| safe("SCOPE_UNAVAILABLE"))?;
             pages
@@ -995,7 +1044,12 @@ impl ScopeRegistry {
             if request.resource_kind == ResourceKind::History {
                 // An explicit offset-zero load always scans anew, including reuse
                 // of the same epoch. Retire any older receipt for this scope.
-                self.retire_history_pages(&scope, history_generation.unwrap())?;
+                retire_history_pages(
+                    history_pages,
+                    &scope.source,
+                    generation_counter,
+                    history_generation.unwrap(),
+                )?;
             }
             let project_refs: Vec<super::catalog::ProjectRef<'_>> = g
                 .projects
@@ -1011,7 +1065,7 @@ impl ScopeRegistry {
                 root: &g.root,
                 projects: &project_refs,
                 user_config: g.user_config.as_ref(),
-                check: g.check.as_ref(),
+                check: &check,
             };
             let mut budget = super::scoped_fs::Budget::new(super::scoped_fs::Limits::default());
             let result = super::catalog::read(
@@ -1024,7 +1078,7 @@ impl ScopeRegistry {
                 &mut budget,
             );
             // Authority errors never become successfully authorized empty sources.
-            (g.check)().map_err(safe)?;
+            check().map_err(safe)?;
             let result = result.and_then(|items| {
                 g.current()?;
                 Ok(items)
@@ -1084,19 +1138,20 @@ impl ScopeRegistry {
             response.history_metadata_incomplete = None;
             response.history_read_failures.clear();
         }
-        (g.check)().map_err(safe)?;
+        check().map_err(safe)?;
         if response.state == ProjectionState::Ready {
             if let Err(code) = g.current() {
                 return Err(safe(code));
             }
         }
         if response_generation
-            .is_some_and(|generation| generation != scope.history_generation.load(Ordering::SeqCst))
+            .is_some_and(|generation| generation != generation_counter.load(Ordering::SeqCst))
         {
             // A late older scan cannot publish or replace the newer load's receipt.
             return unavailable(&scope.source, request, "SOURCE_CHANGED");
         }
-        if response.state == ProjectionState::Ready
+        if background.is_none()
+            && response.state == ProjectionState::Ready
             && request.resource_kind == ResourceKind::History
             && scope.source.cli == CliKind::Codex
             && scope.source.basis == SourceBasis::ConfiguredProfile
@@ -1105,9 +1160,9 @@ impl ScopeRegistry {
                 .archive_hints
                 .lock()
                 .map_err(|_| safe("SCOPE_UNAVAILABLE"))?;
-            if response_generation.is_some_and(|generation| {
-                generation != scope.history_generation.load(Ordering::SeqCst)
-            }) {
+            if response_generation
+                .is_some_and(|generation| generation != generation_counter.load(Ordering::SeqCst))
+            {
                 return unavailable(&scope.source, request, "SOURCE_CHANGED");
             }
             if request.offset == 0 {
@@ -1147,11 +1202,10 @@ impl ScopeRegistry {
         }
         if response.state == ProjectionState::Ready && response.has_more {
             if let Some(snapshot) = fresh_snapshot {
-                let mut pages = self
-                    .history_pages
+                let mut pages = history_pages
                     .lock()
                     .map_err(|_| safe("SCOPE_UNAVAILABLE"))?;
-                if snapshot.generation != scope.history_generation.load(Ordering::SeqCst) {
+                if snapshot.generation != generation_counter.load(Ordering::SeqCst) {
                     return unavailable(&scope.source, request, "SOURCE_CHANGED");
                 }
                 pages.retain(|page| {
@@ -1170,7 +1224,7 @@ impl ScopeRegistry {
                 pages.push(snapshot);
             }
         } else if request.resource_kind == ResourceKind::History {
-            self.history_pages
+            history_pages
                 .lock()
                 .map_err(|_| safe("SCOPE_UNAVAILABLE"))?
                 .retain(|page| {
@@ -1181,22 +1235,21 @@ impl ScopeRegistry {
         }
         Ok(response)
     }
-    fn retire_history_pages(&self, scope: &Scope, generation: u64) -> Result<(), SafeError> {
-        let mut pages = self
-            .history_pages
-            .lock()
-            .map_err(|_| safe("SCOPE_UNAVAILABLE"))?;
-        if generation
-            != scope
-                .history_generation
-                .load(std::sync::atomic::Ordering::SeqCst)
-        {
-            return Err(safe("SOURCE_CHANGED"));
-        }
-        pages.retain(|page| page.source != scope.source || page.generation > generation);
-        Ok(())
-    }
 }
+fn retire_history_pages(
+    pages: &std::sync::Mutex<Vec<Arc<HistorySnapshot>>>,
+    source: &SourceRef,
+    counter: &std::sync::atomic::AtomicU64,
+    generation: u64,
+) -> Result<(), SafeError> {
+    let mut pages = pages.lock().map_err(|_| safe("SCOPE_UNAVAILABLE"))?;
+    if generation != counter.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(safe("SOURCE_CHANGED"));
+    }
+    pages.retain(|page| &page.source != source || page.generation > generation);
+    Ok(())
+}
+
 fn source_heap_bytes(source: &SourceRef) -> usize {
     let base = [
         source.scope_id.capacity(),

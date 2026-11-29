@@ -64,6 +64,7 @@ impl NativeRuntime {
         let inventory_service = self.projections.clone();
         let read = self.projections.clone();
         let write = self.projections.clone();
+        let catalogue_fence = self.catalogue_fence.clone();
         let close = self.supervisor.clone();
         let run_supervisor = self.supervisor.clone();
         let launch = self.service.clone();
@@ -152,6 +153,7 @@ impl NativeRuntime {
             },
             move |(retained, grant), action, token, cancel, end| async move {
                 tokio::task::spawn_blocking(move || {
+                    let _catalogue_mutation = catalogue_fence.begin_mutation();
                     let peer = admission.current_peer.clone();
                     let view_cancel = cancel.clone();
                     let fenced: CurrentManagementPeer = Arc::new(move || {

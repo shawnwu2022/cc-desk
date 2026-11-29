@@ -25,6 +25,41 @@ use cc_desk_remote_transport::wss::{
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use tauri::{Emitter, EventTarget};
 
+// A native filesystem call cannot be interrupted mid-syscall. Keep the slot with
+// the actual blocking job, even if its route ends and a new share starts.
+static CATALOGUE_SCAN_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+struct CatalogueScan {
+    stop: tokio::sync::watch::Sender<()>,
+    join: tokio::task::JoinHandle<()>,
+}
+
+impl CatalogueScan {
+    fn try_start(
+        slot: &'static tokio::sync::Semaphore,
+        work: impl FnOnce(tokio::sync::watch::Receiver<()>) + Send + 'static,
+    ) -> Option<Self> {
+        let permit = slot.try_acquire().ok()?;
+        let (stop, cancelled) = tokio::sync::watch::channel(());
+        let join = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            if matches!(cancelled.has_changed(), Ok(false)) {
+                work(cancelled);
+            }
+        });
+        Some(Self { stop, join })
+    }
+}
+
+impl Drop for CatalogueScan {
+    fn drop(&mut self) {
+        // This prevents queued work but does not interrupt an active syscall.
+        // An active job stops at its next checkpoint, even before the sender drops.
+        self.stop.send_replace(());
+        self.join.abort();
+    }
+}
+
 #[allow(dead_code)] // Only the desktop owner may hand this to a dedicated read route.
 pub(super) struct CatalogueOwner {
     owner: Arc<Owner>,
@@ -43,7 +78,10 @@ pub(super) struct CatalogueOwner {
 
 enum RouteSource {
     Read(Arc<RetainedHistory>),
-    ReadAll(Arc<ManagementPortfolio>),
+    ReadAll(
+        Arc<ManagementPortfolio>,
+        crate::remote_catalogue_snapshot::Snapshot<DisplayRow>,
+    ),
     Manage(Arc<ManagementPortfolio>),
 }
 
@@ -269,13 +307,18 @@ impl Owner {
                                 .runtime
                                 .retain_owner_catalogue(&owner.caller, &scope)?,
                         )),
-                        (None, RoutePurpose::ReadAll) => RouteSource::ReadAll(Arc::new(
-                            owner
-                                .runtime
-                                .retain_owner_management_portfolio(&owner.caller, || {
-                                    owner.check_catalogue_device(&device, route_window)
-                                })?,
-                        )),
+                        (None, RoutePurpose::ReadAll) => RouteSource::ReadAll(
+                            Arc::new(
+                                owner
+                                    .runtime
+                                    .retain_owner_management_portfolio(&owner.caller, || {
+                                        owner.check_catalogue_device(&device, route_window)
+                                    })?,
+                            ),
+                            crate::remote_catalogue_snapshot::Snapshot::new(
+                                owner.runtime.catalogue_fence.clone(),
+                            ),
+                        ),
                         (None, RoutePurpose::Manage) => RouteSource::Manage(Arc::new(
                             owner
                                 .runtime
@@ -482,7 +525,12 @@ impl Owner {
             pair,
             purpose: RoutePurpose::ReadAll,
             grant_id: uuid::Uuid::new_v4(),
-            retained: RouteSource::ReadAll(Arc::new(portfolio)),
+            retained: RouteSource::ReadAll(
+                Arc::new(portfolio),
+                crate::remote_catalogue_snapshot::Snapshot::new(
+                    self.runtime.catalogue_fence.clone(),
+                ),
+            ),
             window: CatalogueWindow::WhileDesktopOpen,
             lifetime: NativeRevocation::new(),
             pending_clear: Arc::default(),
@@ -507,14 +555,33 @@ impl Owner {
         let status = phase.clone();
         let retirement = retired.clone();
         let task = tokio::spawn(async move {
-            let result = if matches!(owner.purpose, RoutePurpose::ReadAll | RoutePurpose::Manage) {
-                owner
-                    .serve_catalogue_window(offer, cancel, &retirement, &status)
-                    .await
-            } else {
-                owner
-                    .publish_and_serve(offer, cancel, &retirement, &status)
-                    .await
+            // The desktop starts reconciliation as soon as sharing starts.
+            // The phone route has no scanner handle or refresh trigger.
+            let cache_owner = owner.clone();
+            let cache_stop = cancel.clone();
+            let serve = async {
+                if matches!(owner.purpose, RoutePurpose::ReadAll | RoutePurpose::Manage) {
+                    owner
+                        .serve_catalogue_window(offer, cancel, &retirement, &status)
+                        .await
+                } else {
+                    owner
+                        .publish_and_serve(offer, cancel, &retirement, &status)
+                        .await
+                }
+            };
+            let reconcile = async move {
+                cache_owner.reconcile_catalogue(cache_stop).await;
+            };
+            // Only the route owns retirement. When it returns, drop its scanner,
+            // including on natural exit; stopping reconciliation never drops relay cleanup.
+            let result = {
+                tokio::pin!(serve, reconcile);
+                tokio::select! {
+                    biased;
+                    result = &mut serve => result,
+                    () = &mut reconcile => serve.await,
+                }
             };
             status.store(if result.is_ok() { 0 } else { 3 }, Ordering::Release);
             result
@@ -1190,7 +1257,8 @@ impl CatalogueOwner {
         }
         self.owner
             .check_catalogue_device(&self.device, self.window)?;
-        if let RouteSource::ReadAll(portfolio) | RouteSource::Manage(portfolio) = &self.retained {
+        if let RouteSource::ReadAll(portfolio, _) | RouteSource::Manage(portfolio) = &self.retained
+        {
             self.owner
                 .runtime
                 .check_owner_management_portfolio(&self.owner.caller, portfolio)?;
@@ -1218,6 +1286,8 @@ impl CatalogueOwner {
         let pin = cc_desk_remote_security::PeerPin::new(Role::Client, phone);
         let audit = self.clone();
         let source = self.clone();
+        let served_snapshot = Arc::new(std::sync::OnceLock::new());
+        let audit_snapshot = served_snapshot.clone();
         catalogue_read_channel::serve(
             io,
             identity,
@@ -1226,21 +1296,110 @@ impl CatalogueOwner {
             cancel,
             move |pair| {
                 let owner = audit.clone();
+                let audit_snapshot = audit_snapshot.clone();
                 async move {
                     if pair != owner.pair {
                         return false;
                     }
-                    tokio::task::spawn_blocking(move || owner.check_current().is_ok())
-                        .await
-                        .unwrap_or(false)
+                    tokio::task::spawn_blocking(move || {
+                        if owner.check_current().is_err() {
+                            return false;
+                        }
+                        match (&owner.retained, audit_snapshot.get()) {
+                            (RouteSource::ReadAll(portfolio, snapshot), Some(stamp)) => {
+                                owner
+                                    .owner
+                                    .runtime
+                                    .check_owner_catalogue_sources(&owner.owner.caller, portfolio)
+                                    .is_ok()
+                                    && snapshot.is_current(*stamp)
+                            }
+                            _ => true,
+                        }
+                    })
+                    .await
+                    .unwrap_or(false)
                 }
             },
-            move |mode| source.list(mode),
+            move |mode| source.list(mode, served_snapshot),
         )
         .await
     }
 
-    async fn list(self: Arc<Self>, mode: ListMode) -> Result<Vec<DisplayRow>, ReadError> {
+    async fn reconcile_catalogue(self: Arc<Self>, mut stop: tokio::sync::watch::Receiver<bool>) {
+        if !matches!(&self.retained, RouteSource::ReadAll(..)) {
+            return;
+        }
+        loop {
+            if *stop.borrow() || stop.has_changed().is_err() {
+                return;
+            }
+            let observed = std::time::Instant::now();
+            let owner = self.clone();
+            let worker_stop = stop.clone();
+            if let Some(mut worker) = CatalogueScan::try_start(&CATALOGUE_SCAN_SLOT, move |route| {
+                let RouteSource::ReadAll(portfolio, snapshot) = &owner.retained else {
+                    return;
+                };
+                let Some(generation) = snapshot.generation() else {
+                    return;
+                };
+                let cancelled = || {
+                    !matches!(route.has_changed(), Ok(false))
+                        || *worker_stop.borrow()
+                        || worker_stop.has_changed().is_err()
+                        || owner.lifetime.is_revoked()
+                };
+                let current = || {
+                    if cancelled() {
+                        return Err(locked());
+                    }
+                    owner.check_current()
+                };
+                let rows = owner.next_inventory_epoch().and_then(|epoch| {
+                    owner.owner.runtime.build_owner_ordinary_catalogue(
+                        &owner.owner.caller,
+                        portfolio,
+                        epoch,
+                        current,
+                        &cancelled,
+                    )
+                });
+                match rows {
+                    Ok(rows) if current().is_ok() => {
+                        snapshot.publish_observed(generation, observed, rows);
+                    }
+                    _ => snapshot.discard(),
+                }
+            }) {
+                tokio::select! {
+                    biased;
+                    _ = stop.changed() => return,
+                    _ = &mut worker.join => {},
+                }
+            }
+            tokio::select! {
+                biased;
+                _ = stop.changed() => return,
+                _ = tokio::time::sleep(Duration::from_secs(10)) => {},
+            }
+        }
+    }
+
+    fn next_inventory_epoch(&self) -> Result<WireU64, SafeError> {
+        let epoch = self
+            .epoch
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1))
+            .map_err(|_| locked())?
+            + 1;
+        WireU64::parse(&epoch.to_string()).map_err(|_| locked())
+    }
+
+    async fn list(
+        self: Arc<Self>,
+        mode: ListMode,
+        served_snapshot: Arc<std::sync::OnceLock<crate::remote_catalogue_snapshot::Stamp>>,
+    ) -> Result<Vec<DisplayRow>, ReadError> {
         if !matches!(self.purpose, RoutePurpose::Read(allowed) if allowed == mode)
             && !matches!(
                 (self.purpose, mode),
@@ -1251,28 +1410,32 @@ impl CatalogueOwner {
         }
         tokio::task::spawn_blocking(move || {
             self.check_current().map_err(|_| ReadError::Denied)?;
-            let epoch = self
-                .epoch
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1))
-                .map_err(|_| ReadError::Denied)?
-                + 1;
-            let epoch = WireU64::parse(&epoch.to_string()).map_err(|_| ReadError::Denied)?;
-            let runtime = &self.owner.runtime;
-            let caller = &self.owner.caller;
             match &self.retained {
-                RouteSource::Read(retained) => {
-                    runtime.read_owner_catalogue(caller, retained, epoch, mode, || {
-                        self.check_current()
-                    })
+                RouteSource::Read(retained) => self
+                    .owner
+                    .runtime
+                    .read_owner_catalogue(
+                        &self.owner.caller,
+                        retained,
+                        self.next_inventory_epoch().map_err(|_| ReadError::Denied)?,
+                        mode,
+                        || self.check_current(),
+                    )
+                    .map_err(|_| ReadError::Denied),
+                RouteSource::ReadAll(_, snapshot) => {
+                    let Some((stamp, rows)) = snapshot.read_versioned() else {
+                        return Err(ReadError::Preparing);
+                    };
+                    let rows = rows.to_vec();
+                    self.check_current().map_err(|_| ReadError::Denied)?;
+                    if !snapshot.is_current(stamp) {
+                        return Err(ReadError::Preparing);
+                    }
+                    served_snapshot.set(stamp).map_err(|_| ReadError::Denied)?;
+                    Ok(rows)
                 }
-                RouteSource::ReadAll(portfolio) => {
-                    runtime.read_owner_ordinary_catalogue(caller, portfolio, epoch, || {
-                        self.check_current()
-                    })
-                }
-                RouteSource::Manage(_) => return Err(ReadError::Denied),
+                RouteSource::Manage(_) => Err(ReadError::Denied),
             }
-            .map_err(|_| ReadError::Denied)
         })
         .await
         .map_err(|_| ReadError::Denied)?
@@ -1379,6 +1542,32 @@ mod tests {
             false,
             false
         ));
+    }
+
+    #[tokio::test]
+    async fn catalogue_stop_does_not_release_a_blocked_scan_slot_early() {
+        static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let (entered, start) = tokio::sync::oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let (cancelled, after_stop) = tokio::sync::oneshot::channel();
+        let scan = CatalogueScan::try_start(&SLOT, move |route| {
+            let _ = entered.send(());
+            let _ = blocked.recv();
+            let _ = cancelled.send(!matches!(route.has_changed(), Ok(false)));
+        })
+        .unwrap();
+        start.await.unwrap();
+        drop(scan);
+        assert!(CatalogueScan::try_start(&SLOT, |_| panic!("a second scan started")).is_none());
+        release.send(()).unwrap();
+        assert!(after_stop.await.unwrap());
+        let permit = tokio::time::timeout(Duration::from_secs(3), SLOT.acquire())
+            .await
+            .unwrap()
+            .unwrap();
+        drop(permit);
+        let mut successor = CatalogueScan::try_start(&SLOT, |_| {}).unwrap();
+        (&mut successor.join).await.unwrap();
     }
 
     #[test]
