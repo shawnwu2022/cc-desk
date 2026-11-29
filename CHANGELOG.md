@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [0.28.0-rc.10] - 2026-11-29
+
+### Fixed
+
+- Keep a verified relay address across desktop restarts without restoring access.
+- Separate ordinary session sharing from selection-based terminal grants, and prioritize saved Android devices over setup actions.
+- Stop suggesting mobile confirmation for automatic list reads; avoid selecting verified catalogue offers about to retire.
+- Reduce repeated synchronous style reads during shared desktop dialog focus handling.
+
+### Validation
+
+- Test channel only; no physical-device or production-relay acceptance was performed.
+
 ## [0.28.0-rc.9] - 2026-11-29
 
 ### Added

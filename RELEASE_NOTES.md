@@ -4,6 +4,20 @@
 
 <!-- Generated from docs/release-notes.json by node scripts/release-notes.js docs. -->
 
+## [0.28.0-rc.10]
+
+Remote connections
+
+- Remember the verified relay address after restarting the desktop app. This does not reopen access or change a phone’s permissions.
+- Share the ordinary catalogue without choosing sessions. Live terminal sharing has a separate control and authorization. Android shows saved computers first, with aliases and desktop setup in the device menu.
+- Android no longer asks for confirmation while automatically refreshing the list. It waits for a fresh signed offer when an old one is about to retire, without resending an action.
+- Shared desktop dialogs avoid repeated style reads while opening and navigating. System confirmation and permissions are unchanged.
+
+Test scope
+
+- Includes the Antigravity CLI and optional RustDesk handoff from RC9. RustDesk handles whole-desktop access independently and is not embedded.
+- Test channel only. Use the matching desktop and signed Android builds. No physical-device or production-relay acceptance was performed.
+
 ## [0.28.0-rc.9]
 
 Whole-desktop remote access
