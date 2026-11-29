@@ -39,7 +39,9 @@ function shareCatalogueWith(device: ApprovedDevice, archived = false) {
   void perform(handle => archived ? handle.shareCatalogue!(device, scope, 'archived') : handle.shareCatalogue!(device, scope), true)
 }
 const advancedSharing = ref(false)
+const terminalSharing = ref(false)
 const showAdvancedSharing = computed(() => !verified.value?.startOrdinaryCatalogueRead || advancedSharing.value)
+const showTerminalSharing = computed(() => !verified.value?.startOrdinaryCatalogueRead || terminalSharing.value)
 function startOrdinaryCatalogueWith(device: ApprovedDevice) {
   if (!verified.value?.startOrdinaryCatalogueRead || device.sharing !== 'none' || device.revocationPending) return
   void perform(handle => handle.startOrdinaryCatalogueRead!(device), true)
@@ -241,8 +243,11 @@ const scopeOptions = computed(() => [
 ])
 function toggleAdvancedSharing() {
   advancedSharing.value = !advancedSharing.value
-  if (!advancedSharing.value) {
-    selectedScope.value = ''
+  if (!advancedSharing.value) selectedScope.value = ''
+}
+function toggleTerminalSharing() {
+  terminalSharing.value = !terminalSharing.value
+  if (!terminalSharing.value) {
     selectedShares.value = []
     enableControl.value = false
   }
@@ -269,6 +274,10 @@ const qr = computed(() => {
 function setEndpoint(value: string) {
   if (busy.value || shareInProgress.value) return
   endpoint.value = value
+  advancedSharing.value = false
+  terminalSharing.value = false
+  selectedShares.value = []
+  enableControl.value = false
   selectedScope.value = ''
   setup.value = null
   publicRegistration.value = ''
@@ -489,8 +498,11 @@ function cancel() {
         </template>
         <h3>{{ t('remotePairingDevices') }}</h3>
         <p v-if="snapshot.ordinaryShareUnavailable" role="status">{{ t('remotePairAndShareUnavailable') }}</p>
-        <template v-if="showAdvancedSharing && !setupExpired">
-        <fieldset v-if="verified?.share && snapshot.devices.some(device => !device.revocationPending)" data-advanced-share-options>
+        <AppButton v-if="!setupExpired && verified?.startOrdinaryCatalogueRead && verified?.share && snapshot.devices.some(device => !device.revocationPending)"
+          data-toggle-terminal-sharing :aria-expanded="terminalSharing" :disabled="busy" @click="toggleTerminalSharing">
+          {{ t(terminalSharing ? 'remoteHideTerminalSharing' : 'remoteShowTerminalSharing') }}
+        </AppButton>
+        <fieldset v-if="!setupExpired && showTerminalSharing && verified?.share && snapshot.devices.some(device => !device.revocationPending)" data-advanced-share-options>
           <legend>{{ t('remotePairingShareChoose') }}</legend>
           <p v-if="shareChoices.length === 0">{{ t('remotePairingShareNoRuns') }}</p>
           <label v-if="selectedShares.length" class="share-choice"><input v-model="enableControl" type="checkbox" :disabled="busy" /> {{ t('remotePairingAllowControl') }}</label>
@@ -499,6 +511,7 @@ function cancel() {
             {{ choice.title }} ({{ choice.label }})
           </label>
         </fieldset>
+        <template v-if="showAdvancedSharing && !setupExpired">
         <fieldset v-if="verified?.shareCatalogue && snapshot.devices.some(device => !device.revocationPending)">
           <legend>{{ t('remoteCatalogueTitle') }}</legend>
           <p>{{ t('remoteCatalogueHint') }}</p>
@@ -530,7 +543,7 @@ function cancel() {
             <div class="actions">
               <AppButton v-if="!setupExpired && verified?.startOrdinaryCatalogueRead && device.sharing === 'none' && !device.revocationPending"
                 data-start-ordinary-catalogue variant="primary" :disabled="busy" @click="startOrdinaryCatalogueWith(device)">{{ t('remoteShareOrdinaryCatalogue') }}</AppButton>
-              <AppButton v-if="!setupExpired && showAdvancedSharing && verified?.share && device.sharing === 'none' && !device.revocationPending" :disabled="busy || selectedShares.length === 0" @click="shareWith(device)">{{ t('remotePairingShareStart') }}</AppButton>
+              <AppButton v-if="!setupExpired && showTerminalSharing && verified?.share && device.sharing === 'none' && !device.revocationPending" :disabled="busy || selectedShares.length === 0" @click="shareWith(device)">{{ t('remotePairingShareStart') }}</AppButton>
               <AppButton v-if="!setupExpired && showAdvancedSharing && verified?.shareCatalogue && device.sharing === 'none' && !device.revocationPending" :disabled="busy || !catalogueScope" @click="shareCatalogueWith(device)">{{ t('remoteCatalogueStart') }}</AppButton>
               <AppButton v-if="!setupExpired && showAdvancedSharing && verified?.shareCatalogue && device.sharing === 'none' && !device.revocationPending" :disabled="busy || !catalogueScope" @click="shareCatalogueWith(device, true)">{{ t('remoteCatalogueArchiveStart') }}</AppButton>
               <AppButton v-if="!setupExpired && showAdvancedSharing && verified?.startManagement && device.sharing === 'none' && !device.revocationPending" :disabled="busy" @click="startManagementWith(device)">{{ t('remoteManagementStart') }}</AppButton>
