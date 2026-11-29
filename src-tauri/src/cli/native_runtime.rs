@@ -739,7 +739,7 @@ impl NativeRuntime {
         mode: cc_desk_remote_security::session_catalogue::ListMode,
         current: impl Fn() -> Result<(), SafeError>,
     ) -> Result<Vec<cc_desk_remote_security::session_catalogue::DisplayRow>, SafeError> {
-        let rows = self.read_owner_catalogue_rows(caller, retained, epoch, &current)?;
+        let rows = self.read_owner_catalogue_rows(caller, retained, epoch, &current, None)?;
         let scope = std::collections::BTreeSet::from([retained.key()]);
         let projection = cc_desk_remote_security::session_catalogue::list(mode, &scope, &rows)
             .map_err(|_| error("REMOTE_CATALOGUE_SOURCE_CHANGED"))?;
@@ -767,6 +767,7 @@ impl NativeRuntime {
         portfolio: &ManagementPortfolio,
         epoch: super::types::WireU64,
         current: impl Fn() -> Result<(), SafeError>,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<cc_desk_remote_security::session_catalogue::DisplayRow>, SafeError> {
         let check = || {
             current()?;
@@ -775,7 +776,8 @@ impl NativeRuntime {
         check()?;
         let mut snapshot = cc_desk_remote_security::session_catalogue::OrdinaryPortfolio::default();
         for retained in &portfolio.sources {
-            let rows = self.read_owner_catalogue_rows(caller, retained, epoch, &check)?;
+            let rows =
+                self.read_owner_catalogue_rows(caller, retained, epoch, &check, Some(cancelled))?;
             snapshot
                 .push(retained.key(), rows)
                 .map_err(|_| error("REMOTE_CATALOGUE_READ_BUDGET"))?;
@@ -794,11 +796,16 @@ impl NativeRuntime {
         retained: &super::native_projection::catalogue_history_source::RetainedHistory,
         epoch: super::types::WireU64,
         current: impl Fn() -> Result<(), SafeError>,
+        background_cancelled: Option<&dyn Fn() -> bool>,
     ) -> Result<Vec<cc_desk_remote_security::session_catalogue::SourceRow>, SafeError> {
         self.binding()?.check_admitted(caller)?;
-        let mut rows = self
-            .projections
-            .read_remote_catalogue_source(caller, retained, epoch, &current)?;
+        let mut rows = self.projections.read_remote_catalogue_source(
+            caller,
+            retained,
+            epoch,
+            &current,
+            background_cancelled,
+        )?;
         current()?;
         let source = retained.source();
         let registry = self.service.registry();

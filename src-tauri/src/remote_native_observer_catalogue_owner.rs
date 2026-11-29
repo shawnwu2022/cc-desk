@@ -25,6 +25,41 @@ use cc_desk_remote_transport::wss::{
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use tauri::{Emitter, EventTarget};
 
+// A native filesystem call cannot be interrupted mid-syscall. Keep the slot with
+// the actual blocking job, even if its route ends and a new share starts.
+static CATALOGUE_SCAN_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+struct CatalogueScan {
+    stop: tokio::sync::watch::Sender<()>,
+    join: tokio::task::JoinHandle<()>,
+}
+
+impl CatalogueScan {
+    fn try_start(
+        slot: &'static tokio::sync::Semaphore,
+        work: impl FnOnce(tokio::sync::watch::Receiver<()>) + Send + 'static,
+    ) -> Option<Self> {
+        let permit = slot.try_acquire().ok()?;
+        let (stop, cancelled) = tokio::sync::watch::channel(());
+        let join = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            if matches!(cancelled.has_changed(), Ok(false)) {
+                work(cancelled);
+            }
+        });
+        Some(Self { stop, join })
+    }
+}
+
+impl Drop for CatalogueScan {
+    fn drop(&mut self) {
+        // This prevents queued work but does not interrupt an active syscall.
+        // An active job stops at its next checkpoint, even before the sender drops.
+        self.stop.send_replace(());
+        self.join.abort();
+    }
+}
+
 #[allow(dead_code)] // Only the desktop owner may hand this to a dedicated read route.
 pub(super) struct CatalogueOwner {
     owner: Arc<Owner>,
@@ -524,17 +559,30 @@ impl Owner {
             // The phone route has no scanner handle or refresh trigger.
             let cache_owner = owner.clone();
             let cache_stop = cancel.clone();
-            let cache_worker = tokio::spawn(cache_owner.reconcile_catalogue(cache_stop));
-            let result = if matches!(owner.purpose, RoutePurpose::ReadAll | RoutePurpose::Manage) {
-                owner
-                    .serve_catalogue_window(offer, cancel, &retirement, &status)
-                    .await
-            } else {
-                owner
-                    .publish_and_serve(offer, cancel, &retirement, &status)
-                    .await
+            let serve = async {
+                if matches!(owner.purpose, RoutePurpose::ReadAll | RoutePurpose::Manage) {
+                    owner
+                        .serve_catalogue_window(offer, cancel, &retirement, &status)
+                        .await
+                } else {
+                    owner
+                        .publish_and_serve(offer, cancel, &retirement, &status)
+                        .await
+                }
             };
-            cache_worker.abort();
+            let reconcile = async move {
+                cache_owner.reconcile_catalogue(cache_stop).await;
+            };
+            // Only the route owns retirement. When it returns, drop its scanner,
+            // including on natural exit; stopping reconciliation never drops relay cleanup.
+            let result = {
+                tokio::pin!(serve, reconcile);
+                tokio::select! {
+                    biased;
+                    result = &mut serve => result,
+                    () = &mut reconcile => serve.await,
+                }
+            };
             status.store(if result.is_ok() { 0 } else { 3 }, Ordering::Release);
             result
         });
@@ -1289,15 +1337,21 @@ impl CatalogueOwner {
             let observed = std::time::Instant::now();
             let owner = self.clone();
             let worker_stop = stop.clone();
-            let worker = tokio::task::spawn_blocking(move || {
+            if let Some(mut worker) = CatalogueScan::try_start(&CATALOGUE_SCAN_SLOT, move |route| {
                 let RouteSource::ReadAll(portfolio, snapshot) = &owner.retained else {
                     return;
                 };
                 let Some(generation) = snapshot.generation() else {
                     return;
                 };
+                let cancelled = || {
+                    !matches!(route.has_changed(), Ok(false))
+                        || *worker_stop.borrow()
+                        || worker_stop.has_changed().is_err()
+                        || owner.lifetime.is_revoked()
+                };
                 let current = || {
-                    if *worker_stop.borrow() || worker_stop.has_changed().is_err() {
+                    if cancelled() {
                         return Err(locked());
                     }
                     owner.check_current()
@@ -1308,6 +1362,7 @@ impl CatalogueOwner {
                         portfolio,
                         epoch,
                         current,
+                        &cancelled,
                     )
                 });
                 match rows {
@@ -1316,11 +1371,12 @@ impl CatalogueOwner {
                     }
                     _ => snapshot.discard(),
                 }
-            });
-            tokio::select! {
-                biased;
-                _ = stop.changed() => return,
-                _ = worker => {},
+            }) {
+                tokio::select! {
+                    biased;
+                    _ = stop.changed() => return,
+                    _ = &mut worker.join => {},
+                }
             }
             tokio::select! {
                 biased;
@@ -1486,6 +1542,32 @@ mod tests {
             false,
             false
         ));
+    }
+
+    #[tokio::test]
+    async fn catalogue_stop_does_not_release_a_blocked_scan_slot_early() {
+        static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let (entered, start) = tokio::sync::oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let (cancelled, after_stop) = tokio::sync::oneshot::channel();
+        let scan = CatalogueScan::try_start(&SLOT, move |route| {
+            let _ = entered.send(());
+            let _ = blocked.recv();
+            let _ = cancelled.send(!matches!(route.has_changed(), Ok(false)));
+        })
+        .unwrap();
+        start.await.unwrap();
+        drop(scan);
+        assert!(CatalogueScan::try_start(&SLOT, |_| panic!("a second scan started")).is_none());
+        release.send(()).unwrap();
+        assert!(after_stop.await.unwrap());
+        let permit = tokio::time::timeout(Duration::from_secs(3), SLOT.acquire())
+            .await
+            .unwrap()
+            .unwrap();
+        drop(permit);
+        let mut successor = CatalogueScan::try_start(&SLOT, |_| {}).unwrap();
+        (&mut successor.join).await.unwrap();
     }
 
     #[test]
