@@ -87,12 +87,14 @@ async function initializeNativeSetup() {
         } }
       },
     }
-    if (disposed || !port.value || endpoint.value || busy.value) return
+    if (disposed || !port.value || busy.value) return
+    const addressBeforeResume = endpoint.value
     const resumed = await nativeObserverSetup({ action: 'resume' }) as { kind?: unknown; ticket?: unknown; endpoint?: unknown; snapshot?: PairingSnapshot }
     if (resumed.kind !== 'resumed' || typeof resumed.ticket !== 'string' || typeof resumed.endpoint !== 'string' || !resumed.snapshot) return
-    if (disposed || endpoint.value || busy.value || verified.value) return
+    if (disposed || endpoint.value !== addressBeforeResume || busy.value || verified.value) return
     const handle = boundNativePairing(resumed.ticket, resumed.endpoint)
     endpoint.value = handle.endpoint
+    rememberRelayAddress(handle.endpoint)
     verified.value = handle
     snapshot.value = resumed.snapshot
     now.value = Date.now()
@@ -120,7 +122,27 @@ function boundNativePairing(ticket: string, origin: string): VerifiedPairing {
     stopSharing: () => request('stopSharing'),
   }
 }
-const endpoint = ref('')
+const relayPreferenceKey = 'cc-desk-verified-relay-address-v1'
+function relayAddressPreference(value: string): string {
+  if (value.length > 2048 || !value.startsWith('wss://') || /[\s#?]/u.test(value)) return ''
+  try {
+    const url = new URL(value)
+    if (url.protocol === 'wss:' && url.hostname && !url.username && !url.password) return value
+  } catch { /* 损坏的本机偏好不能影响设置页启动。 */ }
+  return ''
+}
+function readRelayAddress() {
+  try { return relayAddressPreference(localStorage.getItem(relayPreferenceKey) ?? '') }
+  catch { return '' }
+}
+function rememberRelayAddress(value: string) {
+  const address = relayAddressPreference(value)
+  if (address) {
+    try { localStorage.setItem(relayPreferenceKey, address) }
+    catch { /* 仅影响下次显示，不改变授权状态。 */ }
+  }
+}
+const endpoint = ref(readRelayAddress())
 const endpointHintId = useId()
 const endpointReady = computed(() => {
   const input = endpoint.value.trim()
@@ -273,7 +295,7 @@ async function verify() {
     if (result.kind !== 'verified') { setup.value = result; return }
     const handle = result.handle
     const state = await handle.current()
-    if (!disposed) { verified.value = handle; snapshot.value = state; now.value = Date.now() }
+    if (!disposed) { rememberRelayAddress(handle.endpoint); verified.value = handle; snapshot.value = state; now.value = Date.now() }
   } catch {
     if (!disposed) failure.value = 'verify'
   } finally {

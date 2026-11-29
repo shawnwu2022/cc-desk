@@ -316,3 +316,5 @@ atomic writes and old user data on the exact tested commit. See [U01–U10](supe
 for the unperformed gate inventory; no migration deletes old files or certifies D20.
 
 Desktop phone aliases are local display preferences. They are stored in WebView localStorage under the exact pairing tunnel and endpoint binding, are not sent over the relay, and are not used to identify, approve, or revoke a device. A new pairing does not inherit an unrelated alias.
+
+The Remote Connections panel remembers only the last verified WSS address in local WebView preferences. It restores the input field even when no native owner can be resumed. A saved address is never an authorization or an automatic verification, and embedded credentials, queries and fragments are not persisted.
