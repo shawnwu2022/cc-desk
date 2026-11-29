@@ -32,3 +32,10 @@ it('AndroidSessionBrowser_PartialCoverageIsShownWithAndWithoutMatches_002', () =
   expect(main).toContain('已读取的标题中没有匹配')
   expect(main).toContain('if (canRefreshRow(row)) refreshDesktop(row);')
 })
+
+it('AndroidSessionBrowser_AutomaticCatalogueDoesNotAdvertiseAnApproval_003', () => {
+  const owner = readFileSync('android-client/native/src/android_shares.rs', 'utf8')
+  const ordinary = owner.slice(owner.indexOf('verify_catalogue_route_offer_for('), owner.indexOf('if input.mode == ListMode::Archived {'))
+  expect(ordinary).toContain('fetch_published_catalogue(')
+  expect(ordinary).not.toContain('Phase::Waiting')
+})

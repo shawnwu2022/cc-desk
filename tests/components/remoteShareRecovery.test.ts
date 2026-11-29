@@ -91,6 +91,8 @@ describe('Remote share error recovery', () => {
     expect(startOrdinaryCatalogueRead).toHaveBeenCalledExactlyOnceWith(phone)
     expect(share).not.toHaveBeenCalled()
     await view.get('[data-toggle-advanced-sharing]').trigger('click')
+    expect(view.find('input[type=checkbox]').exists()).toBe(false)
+    await view.get('[data-toggle-terminal-sharing]').trigger('click')
     expect(view.find('input[value="running:7"]').exists()).toBe(true)
   })
 })

@@ -8,7 +8,7 @@ describe('Android paired desktop list wiring', () => {
     expect(activity).toContain('List<DesktopBackend.Desktop> rows = store.read();')
     expect(activity).not.toContain('rows.removeIf(')
     expect(activity).toMatch(/if \(!canUseDesktop\(desktop\)\) \{[^}]*return true;\s*\}/)
-    expect(activity).toMatch(/home\.action\(card, "改别名", false, \(\) -> editDesktopAlias\(row, name\)\)/)
+    expect(activity).toMatch(/menu\.getMenu\(\)\.add\("改别名"\)/)
   })
   it('AndroidDesktopList_GatesBulkAndScopedRefreshOnVerification_002', () => {
     expect(activity).toContain('rows.stream().anyMatch(this::canRefreshRow)')
@@ -42,6 +42,15 @@ describe('Android paired desktop list wiring', () => {
   it('AndroidDesktopList_RestoringIsNotFirstUse_006', () => {
     expect(activity).toMatch(/else if \(restoringDevices && rows\.isEmpty\(\)\) \{[^}]*正在恢复设备[^}]*\} else if \(rows\.isEmpty\(\)\)/)
     expect(activity).toMatch(/backend\.restore\(store\.read\(\), identities, \(\) -> \{[^}]*restoringDevices = false;[^}]*render\(\);/)
-    expect(activity).toContain('home.action(card, "改别名", false, () -> editDesktopAlias(row, name))')
+    expect(activity).toContain('editDesktopAlias(desktop, name)')
   })
+})
+
+it('AndroidDeviceHome_PutsSavedComputersFirstAndMovesSetupIntoADisclosure', () => {
+  const devices = activity.slice(activity.indexOf('private void renderDevices('), activity.indexOf('private void showPairingOptions('))
+  expect(devices.indexOf('for (DesktopBackend.Desktop row : rows)')).toBeLessThan(devices.indexOf('this::showPairingOptions'))
+  expect(devices).toContain('showDeviceSettings(')
+  expect(devices).toContain('new PopupMenu(this, anchor)')
+  expect(devices).toContain('editDesktopAlias(desktop, name)')
+  expect(devices).toContain('canUseDesktop(desktop) && backend.state(desktop) != DesktopBackend.State.REVOKED')
 })

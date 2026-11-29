@@ -450,6 +450,26 @@ mod tests {
             .try_into()
             .unwrap();
         let offer = verify_catalogue_route_offer(&member, &offer_wire, digest, 1_000).unwrap();
+        // 桌面不会在签名 offer 的最后十秒接受新选择；手机只能重读，
+        // 且以任一方较早的过期时间为准。
+        let response = |expires_unix_ms, envelope: &str| {
+            cc_desk_remote_transport::wss::PhoneShareResponse::Shares {
+                tunnel: "test".into(),
+                catalog_digest: hex(&digest),
+                catalog_envelope: envelope.into(),
+                expires_unix_ms,
+            }
+        };
+        use cc_desk_remote_transport::wss::PhoneShareResponse;
+        assert!(matches!(
+            ordinary_offer_for_poll(&member, response(60_000, &offer_wire), 1_000),
+            PhoneShareResponse::SharesEmpty { .. }
+        ));
+        assert!(matches!(
+            ordinary_offer_for_poll(&member, response(60_000, "corrupt"), 1_000),
+            PhoneShareResponse::Shares { .. }
+        ));
+
         let nonce = [9; 16];
         let ready = CatalogueReady {
             selection: offer.selection(nonce),
@@ -570,6 +590,41 @@ mod tests {
             DataRole::Observer
         );
     }
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn ordinary_offer_for_poll(
+    member: &RestoredMembership,
+    response: cc_desk_remote_transport::wss::PhoneShareResponse,
+    now: u64,
+) -> cc_desk_remote_transport::wss::PhoneShareResponse {
+    use cc_desk_remote_security::catalogue_rendezvous::CATALOGUE_SELECTION_MIN_REMAINING_MS;
+    use cc_desk_remote_transport::wss::PhoneShareResponse;
+    if let PhoneShareResponse::Shares {
+        tunnel,
+        catalog_digest,
+        catalog_envelope,
+        expires_unix_ms,
+        ..
+    } = &response
+    {
+        let verified = lower_hex(catalog_digest).ok().and_then(|digest| {
+            verify_catalogue_route_offer(member, catalog_envelope, digest, now).ok()
+        });
+        if verified.is_some_and(|offer| {
+            offer
+                .expires_unix_ms()
+                .min(*expires_unix_ms)
+                .saturating_sub(now)
+                < CATALOGUE_SELECTION_MIN_REMAINING_MS
+        }) {
+            // 只重复无副作用的列表读取，不选择即将退役的已验证路径。
+            return PhoneShareResponse::SharesEmpty {
+                tunnel: tunnel.clone(),
+            };
+        }
+    }
+    response
 }
 
 /// A newly paired phone may receive its receipt before the host publishes.

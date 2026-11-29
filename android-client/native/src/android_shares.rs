@@ -577,7 +577,15 @@ fn run(
         };
         let first = rt.block_on(bounded(&mut stop, async {
             if !input.management && input.mode == ListMode::Sessions {
-                crate::shares::await_ordinary_offer(get).await
+                crate::shares::await_ordinary_offer(|| async {
+                    get().await.map(|reply| match now() {
+                        Some(stamp) => {
+                            crate::shares::ordinary_offer_for_poll(&member, reply, stamp)
+                        }
+                        None => reply,
+                    })
+                })
+                .await
             } else {
                 get().await
             }
@@ -639,7 +647,7 @@ fn run(
                 .ok()
             }) {
                 let (keys, provider) = roles.into_parts();
-                let rows = publish(&p, &stop, Phase::Waiting).and_then(|()| {
+                let rows = publish(&p, &stop, Phase::Loading).and_then(|()| {
                     rt.block_on(fetch_published_catalogue(
                         &member,
                         &relay,

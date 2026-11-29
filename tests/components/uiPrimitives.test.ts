@@ -363,3 +363,19 @@ describe('UiPrimitives_Interactions', () => {
     expect(css).toMatch(/prefers-reduced-motion:\s*reduce/)
   })
 })
+
+it('AppDialog_OpeningChecksSharedAncestorStyleOnce_003', async () => {
+  const styles = vi.spyOn(globalThis, 'getComputedStyle')
+  try {
+    const wrapper = mount(AppDialog, { attachTo: document.body, global: { plugins: [i18n] },
+      props: { open: true, title: 'Confirm action' },
+      slots: { default: '<div data-shared-shell>' + '<button type="button">Option</button>'.repeat(12) + '</div>' } })
+    mounted.push(wrapper)
+    await nextTick(); await nextTick()
+    const shell = document.querySelector('[data-shared-shell]')
+    expect(shell).not.toBeNull()
+    expect(styles.mock.calls.filter(([element]) => element === shell)).toHaveLength(1)
+  } finally {
+    styles.mockRestore()
+  }
+})

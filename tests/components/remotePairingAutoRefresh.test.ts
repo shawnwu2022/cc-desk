@@ -19,7 +19,7 @@ beforeEach(() => {
   vi.mocked(nativeObserverSetup).mockReset()
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
 })
-afterEach(() => { view?.unmount(); view = undefined; vi.useRealTimers() })
+afterEach(() => { view?.unmount(); view = undefined; localStorage.removeItem('cc-desk-verified-relay-address-v1'); vi.useRealTimers() })
 
 async function mountPairing(lifetime = 20000, ordinary = false) {
   const invitation = { inviteId: 'fixture-invite', expiresUnixMs: Date.now() + lifetime }
@@ -218,4 +218,28 @@ it('Expired desktop setup reopens with local sharing controls and cannot start a
       phoneRelayPublicKeySec1: device.phoneRelayPublicKeySec1, endpointBinding: device.endpointBinding },
   })
   expect(view.findAll('[data-device-label]')).toHaveLength(1)
+})
+
+it('PairingRelayAddress_SurvivesNativeOwnerLossWithoutRestoringAuthorization', async () => {
+  const saved = 'wss://relay.test/relay'
+  vi.mocked(nativeObserverSetup).mockImplementation(async (request) => {
+    if (request.action === 'available') return { kind: 'available' }
+    if (request.action === 'resume') throw new Error('REMOTE_PAIRING_LOCKED')
+    if (request.action === 'verify') return { kind: 'verified', ticket: 'test-only-ticket', endpoint: saved }
+    if (request.action === 'current') return { kind: 'snapshot', snapshot: { invite: null, pending: [], scopeChoices: [], devices: [] } }
+  })
+  const open = () => mount(RemoteConnectionsView, { global: { plugins: [createI18n({ legacy: false, locale: 'en', messages: { en } })] } })
+  view = open()
+  await flushPromises()
+  await view.get('input').setValue(saved)
+  await view.findAll('button').find(b => b.text() === en.remotePairingVerify)!.trigger('click')
+  await flushPromises()
+  view.unmount()
+  view = undefined
+  vi.mocked(nativeObserverSetup).mockClear()
+  view = open()
+  await flushPromises()
+  expect((view.get('input').element as HTMLInputElement).value).toBe(saved)
+  expect(vi.mocked(nativeObserverSetup).mock.calls.map(([request]) => request.action)).toEqual(['available', 'resume'])
+  expect(view.findAll('button').some(b => b.text() === en.remotePairingCreate)).toBe(false)
 })

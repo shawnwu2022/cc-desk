@@ -63,6 +63,8 @@ export default {
   remotePairAndShareOrdinary: "Pair and share unarchived sessions",
   remotePairAndShareUnavailable: "The phone is paired, but sharing could not start. Start it from the device card after any other share stops.",
   remoteShareOrdinaryCatalogue: "Share unarchived session list",
+  remoteShowTerminalSharing: 'Share a live terminal only',
+  remoteHideTerminalSharing: 'Hide live terminal sharing',
   remoteShowAdvancedSharing: "Advanced sharing",
   remoteHideAdvancedSharing: "Hide advanced sharing",
   remoteDeviceAliasEdit: "Edit alias",

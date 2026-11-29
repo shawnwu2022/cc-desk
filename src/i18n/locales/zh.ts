@@ -63,6 +63,8 @@ export default {
   remotePairAndShareOrdinary: "配对并共享未归档会话",
   remotePairAndShareUnavailable: "手机已配对，但未能开启共享。若已有其他共享，停止后可从此设备卡片开启。",
   remoteShareOrdinaryCatalogue: "共享未归档会话列表",
+  remoteShowTerminalSharing: '仅共享正在运行的终端',
+  remoteHideTerminalSharing: '收起终端单独共享',
   remoteShowAdvancedSharing: "高级共享",
   remoteHideAdvancedSharing: "收起高级共享",
   remoteDeviceAliasEdit: "改别名",
