@@ -490,6 +490,8 @@ export function createNativeCliAdapter(deps: NativeCliAdapterDeps): SessionAdapt
 
   async function createSession(input: CreateUnifiedSessionInput, canAdmit = () => true, onAdmitted?: (session: UnifiedSession) => void): Promise<UnifiedSession> {
     const action = input.action ?? { kind: 'new' as const }
+    // Continue-recent may open a fresh conversation; only a known ID is coalesced.
+    const independentLaunch = action.kind !== 'resume-id'
     if (action.kind === 'resume-id') {
       const candidates = deps.history.all().filter(entry => entry.context.cli === input.cli && entry.context.profileId === input.launchConfigId
         && entry.context.profileRevision === input.launchConfigRevision && (!input.registeredProjectId || entry.context.projectId === input.registeredProjectId) && normalizePath(entry.context.projectPath) === normalizePath(input.projectPath))
@@ -517,11 +519,11 @@ export function createNativeCliAdapter(deps: NativeCliAdapterDeps): SessionAdapt
       deps.tabs.setActive(tab.tabId)
       // 独立新建已获得明确 owner；元数据写入可以继续等待，但占位行应立即让位。
       // 合并恢复仍保留每个调用方在 coalesce 完成时的独立取消判定。
-      if (action.kind === 'new' || action.kind === 'raw') onAdmitted?.(projectActive(tab))
+      if (independentLaunch) onAdmitted?.(projectActive(tab))
       await rememberOpen(tab)
       return projectActive(tab)
     }
-    return action.kind === 'new' || action.kind === 'raw' ? create()
+    return independentLaunch ? create()
       : coalesce(JSON.stringify(['direct', input.projectPath, input.cli, input.launchConfigId, input.launchConfigRevision, input.registeredProjectId, action]), create, canAdmit)
   }
 

@@ -6,6 +6,7 @@ import { useProjectsStateStore } from '@/stores/projectsState'
 import { useUnifiedSessionsStore } from '@/stores/unifiedSessions'
 import { useProjectManagementStore } from '@/stores/projectManagement'
 import { useNativeTabsStore } from '@/stores/nativeTabs'
+import { useCliSupportStore } from '@/stores/cliSupport'
 import { createNativeCliAdapter } from '@/session/adapters/nativeCliAdapter'
 import type { NativeHistoryEntry } from '@/stores/nativeHistory'
 import type { NativeCliTab } from '@/stores/nativeTabs'
@@ -55,7 +56,7 @@ function deferred<T>() {
 }
 
 // WebView2 实测：打开时间写入尚未返回时，运行行与准备占位行同时显示约 132ms。
-it.each(['new', 'raw', 'metadata-failure', 'close-before-save'] as const)('Catalog_CreationHandoffBeforeMetadata_071 %s', async mode => {
+it.each(['new', 'raw', 'metadata-failure', 'close-before-save', 'continue-recent', 'continue-recent-close'] as const)('Catalog_CreationHandoffBeforeMetadata_071 %s', async mode => {
   setActivePinia(createPinia())
   const catalog = useUnifiedSessionsStore(), tabs = useNativeTabsStore()
   const saved = deferred<void>()
@@ -72,7 +73,14 @@ it.each(['new', 'raw', 'metadata-failure', 'close-before-save'] as const)('Catal
   catalog.configureAdapters([adapter])
   const publications: string[][] = []
   const stop = watch(() => catalog.sessions, rows => publications.push(rows.map(row => row.id)), { flush: 'sync' })
-  const creating = catalog.createSession({ cli: 'claude', projectKey: '/repo', projectPath: '/repo', action: mode === 'raw' ? { kind: 'raw', argv: [] } : { kind: 'new' } })
+  const continuing = mode === 'continue-recent' || mode === 'continue-recent-close'
+  const closeBeforeSave = mode === 'close-before-save' || mode === 'continue-recent-close'
+  if (continuing) useCliSupportStore().setCliEnabled('antigravity', true)
+  const action: NonNullable<CreateUnifiedSessionInput['action']> = continuing ? { kind: 'continue-recent' }
+    : mode === 'raw' ? { kind: 'raw', argv: [] } : { kind: 'new' }
+  const creating = catalog.createSession({
+    cli: continuing ? 'antigravity' : 'claude', projectKey: '/repo', projectPath: '/repo', action,
+  })
   await flushPromises()
   expect(recordSessionOpened).toHaveBeenCalledOnce()
   await catalog.refresh('/repo', { background: true })
@@ -81,7 +89,7 @@ it.each(['new', 'raw', 'metadata-failure', 'close-before-save'] as const)('Catal
     expect(catalog.sessions).toHaveLength(1)
     expect(catalog.activeSessionId).toBe(opened.id)
     expect(catalog.isPreparingSession(opened.id)).toBe(false)
-    if (mode === 'close-before-save') await catalog.closeSession(opened.id)
+    if (closeBeforeSave) await catalog.closeSession(opened.id)
   } finally {
     if (mode === 'metadata-failure') saved.reject(new Error('write unavailable'))
     else saved.resolve()
@@ -89,7 +97,7 @@ it.each(['new', 'raw', 'metadata-failure', 'close-before-save'] as const)('Catal
     stop()
   }
   expect(publications.every(rows => rows.length <= 1)).toBe(true)
-  if (mode === 'close-before-save') {
+  if (closeBeforeSave) {
     const removed = publications.findIndex(rows => !rows.length)
     expect(removed).toBeGreaterThanOrEqual(0)
     expect(publications.slice(removed).every(rows => !rows.includes(opened.id))).toBe(true)
