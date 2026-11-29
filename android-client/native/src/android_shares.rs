@@ -639,7 +639,7 @@ fn run(
                 .ok()
             }) {
                 let (keys, provider) = roles.into_parts();
-                let rows = publish(&p, &stop, Phase::Waiting).and_then(|()| {
+                let rows = publish(&p, &stop, Phase::Loading).and_then(|()| {
                     rt.block_on(fetch_published_catalogue(
                         &member,
                         &relay,
