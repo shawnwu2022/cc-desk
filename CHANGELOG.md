@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.28.0-rc.9] - 2026-11-29
+
+### Added
+
+- Route optional Windows whole-desktop access from a paired Android device to the verified official RustDesk client. Desktop authorization stays with RustDesk.
+- Continue the latest Antigravity CLI conversation for the current workspace, alongside new and exact-ID modes. Antigravity remains off by default.
+
+### Validation
+
+- Test channel only. Physical unattended remote control/reconnect/revocation and authenticated AGY restoration were not exercised.
+
 ## [0.28.0-rc.8] - 2026-11-29
 
 ### Fixed
