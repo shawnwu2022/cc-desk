@@ -24,7 +24,7 @@ const descriptionId = `${titleId}-description`
 let opener: HTMLElement | null = null
 let ownedPanel: HTMLElement | null = null
 function isTop() { return modalStack[modalStack.length - 1] === ownedPanel }
-function available(element: HTMLElement): boolean {
+function available(element: HTMLElement, hiddenStyles = new Map<HTMLElement, boolean>()): boolean {
   if (!element.isConnected || element.matches(':disabled, input[type="hidden"]')
     || element.closest('[hidden], [inert], [aria-hidden="true"]')) return false
   for (let ancestor: HTMLElement | null = element; ancestor; ancestor = ancestor.parentElement) {
@@ -34,14 +34,21 @@ function available(element: HTMLElement): boolean {
       const summary = [...ancestor.children].find(child => child.tagName === 'SUMMARY')
       if (!summary?.contains(element)) return false
     }
-    const style = getComputedStyle(ancestor)
-    if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false
+    let hidden = hiddenStyles.get(ancestor)
+    if (hidden === undefined) {
+      const style = getComputedStyle(ancestor)
+      hidden = style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse'
+      hiddenStyles.set(ancestor, hidden)
+    }
+    if (hidden) return false
   }
   return true
 }
 function focusable() {
+  // 同一次焦点扫描共享祖先样式；下次扫描重新读取动态可见性。
+  const hiddenStyles = new Map<HTMLElement, boolean>()
   return [...(panel.value?.querySelectorAll<HTMLElement>('button, input, select, textarea, a[href], details > summary:first-of-type, [tabindex]') ?? [])]
-    .filter(element => !element.matches('[tabindex="-1"]') && available(element))
+    .filter(element => !element.matches('[tabindex="-1"]') && available(element, hiddenStyles))
 }
 function danger(element: HTMLElement) { return !!element.closest('[data-danger="true"], .ui-button--danger') }
 function initialFocus() {
