@@ -198,6 +198,9 @@ pub(super) fn read(
                         .starts_with("archived_sessions/")
                 {
                     b.retain_mutation_ambiguity(&transcript.id);
+                    if b.catalogue_inventory() {
+                        b.retain_history_metadata_incomplete();
+                    }
                 }
                 // 最新文件代表 thread 当前状态，与 codex resume 语义一致；
                 // updated 相同（含都缺失）时保留先到的代表。
@@ -248,6 +251,8 @@ pub(super) fn read(
                 }
                 Err(code) => return Err(code),
             }
+            let title_observed = transcript.title_priority.is_some();
+            finish_display_sampling(transcript, b, title_observed);
         }
     }
     transcripts.sort_by(|(a, _), (b, _)| b.updated.cmp(&a.updated).then(a.id.cmp(&b.id)));
@@ -396,9 +401,13 @@ fn codex_history(
         return Err("SOURCE_CHANGED");
     };
     let key = cache::key(c.root.key(), c.cli.as_str(), relative);
-    if let Some(metadata) =
+    // Display metadata cache entries cannot prove remote inventory coverage.
+    let cached = if b.catalogue_inventory() {
+        None
+    } else {
         cache::with_route(cache_route, |cache| cache.lookup(&key, &stamps).cloned()).flatten()
-    {
+    };
+    if let Some(metadata) = cached {
         // 恢复/同步可保留 size/mtime；每次从已准入且持有的文件证明当前首个身份。
         let mut identity_probe = |bytes: &[u8]| {
             Ok(bytes.split_inclusive(|byte| *byte == b'\n').any(|line| {
@@ -432,10 +441,8 @@ fn codex_history(
             // 归档状态由代表 rollout 的容器位置决定，必须保留真实相对路径。
             transcript.source_path = path.to_owned();
             // 缓存命中的行若上次只观察到文件前缀，这个事实必须回到来源级标记：
-            // 否则同一文件冷读标记不完整、暖读漏记，部分观察被升级成缺失证明。
-            if transcript.metadata_incomplete {
-                b.retain_history_metadata_incomplete();
-            }
+            let genuine_prompt = transcript.title_priority == Some(TitlePriority::Prompt);
+            finish_display_sampling(&mut transcript, b, genuine_prompt);
             return Ok(Some(transcript));
         }
         cache::with_route(cache_route, |cache| cache.forget(&key));
@@ -478,7 +485,26 @@ fn codex_history(
             },
         )
     });
+    let genuine_prompt = transcript.title_priority == Some(TitlePriority::Prompt);
+    finish_display_sampling(&mut transcript, b, genuine_prompt);
     Ok(Some(transcript))
+}
+
+// A proven session does not require reading its message body to be listed.
+// Preserve desktop display warnings and fail closed if any identity is uncertain.
+fn finish_display_sampling(transcript: &mut Transcript, budget: &mut Budget, title_observed: bool) {
+    if !transcript.metadata_incomplete {
+        return;
+    }
+    if budget.catalogue_inventory()
+        && transcript.cwd.is_some()
+        && uuid::Uuid::parse_str(&transcript.id).is_ok_and(|id| !id.is_nil())
+        && title_observed
+    {
+        transcript.metadata_incomplete = false;
+    } else {
+        budget.retain_history_metadata_incomplete();
+    }
 }
 
 fn cached_transcript(metadata: cache::CachedMetadata) -> Transcript {

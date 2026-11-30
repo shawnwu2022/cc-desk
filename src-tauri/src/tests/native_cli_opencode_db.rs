@@ -1223,3 +1223,54 @@ fn Opencode_PrivateWalReadLeavesOriginalDatabaseBytesUnchanged_28() {
     assert_eq!(std::fs::read(wal).unwrap(), before_wal);
     drop(conn);
 }
+
+#[test]
+fn remote_catalogue_opencode_bounded_title_does_not_truncate_inventory() {
+    use crate::cli::native_projection::scoped_fs::Budget;
+    let f = Fixture::new();
+    let db = f.conn();
+    f.register_project(&db, "p1");
+    seed(
+        &db,
+        "ses_long_title",
+        "p1",
+        f.project.to_str().unwrap(),
+        &"long display title ".repeat(80),
+        1,
+        None,
+    );
+    let root = Root::open_sqlite(&f.root, "opencode.db").unwrap();
+    let mut local = Budget::new(Default::default());
+    let local_rows =
+        super::read_history_with_budget(&root, &[f.project_ref()], &mut local).unwrap();
+    assert_eq!(local_rows.len(), 1);
+    assert!(local.history_metadata_incomplete());
+
+    let mut inventory = Budget::new(Default::default()).for_catalogue_inventory(true);
+    let rows = super::read_history_with_budget(&root, &[f.project_ref()], &mut inventory).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(!inventory.history_metadata_incomplete());
+    assert!(matches!(
+        rows[0],
+        ResourceItem::Session {
+            truncated: true,
+            metadata_incomplete: None,
+            opencode_archive: Some((false, _)),
+            ..
+        }
+    ));
+
+    // An invalid text observation still reports a genuine failure.
+    db.execute(
+        "UPDATE session SET title=?1 WHERE id='ses_long_title'",
+        ["invalid\0title"],
+    )
+    .unwrap();
+    let mut inventory = Budget::new(Default::default()).for_catalogue_inventory(true);
+    super::read_history_with_budget(&root, &[f.project_ref()], &mut inventory).unwrap();
+    assert!(inventory.history_metadata_incomplete());
+    assert_eq!(
+        inventory.history_read_failures(),
+        vec!["SOURCE_INVALID_TEXT"]
+    );
+}

@@ -2086,3 +2086,154 @@ fn NativeArchive_CanonicalCwdUsesVerifiedProjectSpellings_049() {
         }
     }
 }
+
+#[cfg(all(windows, feature = "remote-observer"))]
+#[test]
+fn remote_catalogue_accepts_bounded_codex_display_sampling_without_losing_archive_evidence() {
+    use crate::cli::native_projection::catalogue_history_source::RetainedHistory;
+    use cc_desk_remote_security::session_catalogue::ArchiveEvidence;
+
+    let root = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let mut configured = grant(root.path(), "unused", Arc::new(AtomicBool::new(true)));
+    configured.cli = CliKind::Codex;
+    configured.projects = vec![AdmittedProject {
+        id: "p".into(),
+        root: Root::open(project.path()).unwrap(),
+        paths: vec![project.path().to_owned()],
+    }];
+    if let ScopeTarget::Profile { project_ids, .. } = &mut configured.target {
+        *project_ids = vec!["p".into()];
+    }
+    for (i, folder) in ["sessions", "archived_sessions"].into_iter().enumerate() {
+        fs::create_dir(root.path().join(folder)).unwrap();
+        let id = format!("70000000-0000-4000-8000-{i:012}");
+        let records = [
+            serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":project.path(),"source":"cli"}}),
+            serde_json::json!({"type":"event_msg","payload":{"type":"user_message","message":"private prompt"}}),
+            serde_json::json!({"type":"event_msg","payload":{"type":"agent_message","message":"a".repeat(256 * 1024)}}),
+        ];
+        let fixture = records
+            .iter()
+            .map(|record| format!("{record}\n"))
+            .collect::<String>();
+        fs::write(
+            root.path().join(folder).join(format!("{id}.jsonl")),
+            fixture,
+        )
+        .unwrap();
+    }
+    let registry = ScopeRegistry::new(4);
+    let source = registry.register(configured).unwrap();
+    let local_page = registry.read(&owner(), &request(source.clone())).unwrap();
+    assert_eq!(local_page.history_metadata_incomplete, Some(true));
+    assert!(local_page.history_read_failures.is_empty());
+    assert_eq!(local_page.items.len(), 2);
+
+    let retained = RetainedHistory::from_owner_scope(source).unwrap();
+    let receipt = super::BackgroundHistory::new(&|| false);
+    let rows = retained
+        .read(
+            n(10),
+            || Ok(()),
+            |request| registry.read_background_history(&owner(), request, &receipt),
+        )
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.title == "Codex session"));
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.archive == ArchiveEvidence::Archived)
+            .count(),
+        1
+    );
+    let mut inventory = cc_desk_remote_security::session_catalogue::OrdinaryPortfolio::default();
+    inventory.push(retained.key(), rows).unwrap();
+    assert_eq!(inventory.finish().unwrap().len(), 1);
+
+    // A missing session identity is a genuine omission, not display sampling.
+    fs::write(
+        root.path().join("sessions/unreadable.jsonl"),
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"no identity\"}}\n",
+    )
+    .unwrap();
+    let failure = retained
+        .read(
+            n(11),
+            || Ok(()),
+            |request| registry.read_background_history(&owner(), request, &receipt),
+        )
+        .unwrap_err();
+    assert_eq!(failure.code, "REMOTE_CATALOGUE_INCOMPLETE_HISTORY");
+}
+
+#[cfg(all(windows, feature = "remote-observer"))]
+#[test]
+fn remote_catalogue_accepts_bounded_claude_display_sampling_with_exact_archive_inventory() {
+    use crate::cli::native_projection::catalogue_history_source::{
+        ClaudeArchiveProject, ClaudeArchiveSnapshot, RetainedHistory,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let mut configured = grant(root.path(), "unused", Arc::new(AtomicBool::new(true)));
+    fs::remove_file(root.path().join("projects/p/same.jsonl")).unwrap();
+    let project_root = Root::open(project.path()).unwrap();
+    let root_key = project_root.key().to_owned();
+    configured.projects = vec![AdmittedProject {
+        id: "p".into(),
+        root: project_root,
+        paths: vec![project.path().to_owned()],
+    }];
+    if let ScopeTarget::Profile { project_ids, .. } = &mut configured.target {
+        *project_ids = vec!["p".into()];
+    }
+    let id = "80000000-0000-4000-8000-000000000001";
+    let records = [
+        serde_json::json!({"type":"user","sessionId":id,"cwd":project.path(),"message":{"content":"private prompt"}}),
+        serde_json::json!({"type":"assistant","sessionId":id,"message":{"content":"a".repeat(256 * 1024)}}),
+    ];
+    let fixture = records
+        .iter()
+        .map(|record| format!("{record}\n"))
+        .collect::<String>();
+    fs::write(
+        root.path().join("projects/p").join(format!("{id}.jsonl")),
+        fixture,
+    )
+    .unwrap();
+    let registry = ScopeRegistry::new(4);
+    let source = registry.register(configured).unwrap();
+    let local_page = registry.read(&owner(), &request(source.clone())).unwrap();
+    assert_eq!(local_page.history_metadata_incomplete, Some(true));
+    assert_eq!(local_page.items.len(), 1);
+    assert!(local_page.history_read_failures.is_empty());
+    let retained = RetainedHistory::from_owner_scope(source).unwrap();
+    let archive = ClaudeArchiveSnapshot::new(
+        std::collections::BTreeMap::from([(
+            "p".into(),
+            ClaudeArchiveProject {
+                root: root_key,
+                aliases: Default::default(),
+            },
+        )]),
+        Default::default(),
+    )
+    .unwrap();
+    let receipt = super::BackgroundHistory::new(&|| false);
+    let rows = retained
+        .read_scoped_history(
+            n(10),
+            || Ok(()),
+            |request| registry.read_background_history(&owner(), request, &receipt),
+            Some(&archive),
+        )
+        .unwrap();
+    let mut inventory = cc_desk_remote_security::session_catalogue::OrdinaryPortfolio::default();
+    inventory
+        .push(
+            retained.key(),
+            rows.into_iter().map(|row| row.display).collect(),
+        )
+        .unwrap();
+    assert_eq!(inventory.finish().unwrap().len(), 1);
+}

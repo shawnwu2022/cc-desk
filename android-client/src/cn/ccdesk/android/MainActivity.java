@@ -22,6 +22,8 @@ import java.util.UUID;
 public final class MainActivity extends Activity {
     private static final String HOME_SESSIONS = "home.sessions";
     private static final long ORDINARY_RETRY_MS = 5 * 60_000L;
+    private static final long PREPARING_RETRY_MS = 3_000L;
+    private static final int MAX_PREPARING_RETRIES = 6;
     private LinearLayout content;
     private RemoteHomeView home;
     private WholeDesktopLauncher wholeDesktop;
@@ -31,6 +33,8 @@ public final class MainActivity extends Activity {
     private final java.util.Set<UUID> initialSessionLoads = new java.util.HashSet<>();
     private final Handler sessionRetryHandler = new Handler(Looper.getMainLooper());
     private final Runnable retryOrdinarySessions = this::retryOrdinarySessionsWhileForeground;
+    private final Runnable retryPreparingCatalogues = this::retryPreparingCataloguesWhileForeground;
+    private final java.util.Map<UUID, Integer> preparingRetries = new java.util.HashMap<>();
     private final java.util.Map<UUID, TextView> managementViewports = new java.util.HashMap<>();
     private boolean lastHomeSessions;
     private UUID lastHomeSelection;
@@ -451,12 +455,53 @@ public final class MainActivity extends Activity {
                     DesktopBackend.State state = backend.state(row);
                     if (state == DesktopBackend.State.DISCONNECTED
                             || state == DesktopBackend.State.UNAVAILABLE) refreshDesktop(row);
+                    else if (state == DesktopBackend.State.CATALOGUE_PREPARING
+                            && preparingRetries.getOrDefault(row.localId, 0) >= MAX_PREPARING_RETRIES)
+                        refreshDesktop(row);
                 }
             } catch (IOException ignored) {
                 // 不从读失败的索引推断设备或授权。
             }
         }
         sessionRetryHandler.postDelayed(retryOrdinarySessions, ORDINARY_RETRY_MS);
+    }
+
+    private void schedulePreparingCatalogueRetry() {
+        if (!active || !projectionForeground || backend == null || controlPanel != null) return;
+        try {
+            boolean pending = false;
+            java.util.Set<UUID> inProgress = new java.util.HashSet<>();
+            for (DesktopBackend.Desktop row : store.read()) {
+                if (!canUseDesktop(row)) continue;
+                DesktopBackend.State state = backend.state(row);
+                // Preserve the budget across each asynchronous retry's loading transition.
+                if (state == DesktopBackend.State.LOADING_SHARES
+                        || state == DesktopBackend.State.CATALOGUE_PREPARING) inProgress.add(row.localId);
+                if (state == DesktopBackend.State.CATALOGUE_PREPARING
+                        && preparingRetries.getOrDefault(row.localId, 0) < MAX_PREPARING_RETRIES) pending = true;
+            }
+            preparingRetries.keySet().retainAll(inProgress);
+            if (pending && !sessionRetryHandler.hasCallbacks(retryPreparingCatalogues))
+                sessionRetryHandler.postDelayed(retryPreparingCatalogues, PREPARING_RETRY_MS);
+        } catch (IOException ignored) {
+            // An unreadable device index is not grounds for a retry.
+        }
+    }
+
+    private void retryPreparingCataloguesWhileForeground() {
+        if (!active || !projectionForeground || backend == null || controlPanel != null) return;
+        try {
+            for (DesktopBackend.Desktop row : store.read()) {
+                if (!canUseDesktop(row) || backend.state(row) != DesktopBackend.State.CATALOGUE_PREPARING)
+                    continue;
+                int attempts = preparingRetries.getOrDefault(row.localId, 0);
+                if (attempts >= MAX_PREPARING_RETRIES) continue;
+                preparingRetries.put(row.localId, attempts + 1);
+                refreshDesktop(row);
+            }
+        } catch (IOException ignored) {
+            // An unreadable device index is not grounds for a retry.
+        }
     }
 
     private void refreshDesktop(DesktopBackend.Desktop desktop) {
@@ -705,6 +750,7 @@ public final class MainActivity extends Activity {
 
     private void updateConnectionViews() {
         loadInitialOrdinarySessions();
+        schedulePreparingCatalogueRetry();
         if (controlPanel == null) { render(); return; }
         DesktopBackend.Desktop desktop = controlDesktop;
         long original = controlHandle;
@@ -767,11 +813,14 @@ public final class MainActivity extends Activity {
         projectionForeground = true;
         sessionRetryHandler.postDelayed(retryOrdinarySessions, ORDINARY_RETRY_MS);
         loadInitialOrdinarySessions();
+        schedulePreparingCatalogueRetry();
     }
 
     @Override protected void onStop() {
         projectionForeground = false;
         sessionRetryHandler.removeCallbacks(retryOrdinarySessions);
+        sessionRetryHandler.removeCallbacks(retryPreparingCatalogues);
+        preparingRetries.clear();
         if (controlPanel != null) leaveControl(true);
         stopManagementViews();
         super.onStop();

@@ -32,10 +32,17 @@ function Invoke-Button([string[]]$Names) {
     if (!$control.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) { throw 'BLOCKED_UI_INVOKE' }
     ([System.Windows.Automation.InvokePattern]$pattern).Invoke()
 }
+function Format-EvidenceControlType($ControlType) {
+    # A UIA node may omit this diagnostic label; the real selectors still require known types.
+    if ($ControlType -is [System.Windows.Automation.ControlType]) {
+        return $ControlType.ProgrammaticName
+    }
+    return $null
+}
 function Capture-Evidence([string]$Name) {
     $elements = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
     if ($elements.Count -gt 10000) { throw 'UI tree exceeds observation bound' }
-    @($elements | ForEach-Object { [ordered]@{ name=$_.Current.Name; type=$_.Current.ControlType.ProgrammaticName; pid=$_.Current.ProcessId; enabled=$_.Current.IsEnabled; offscreen=$_.Current.IsOffscreen } }) | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 (Join-Path $out "$Name-tree.json")
+    @($elements | ForEach-Object { [ordered]@{ name=$_.Current.Name; type=(Format-EvidenceControlType $_.Current.ControlType); pid=$_.Current.ProcessId; enabled=$_.Current.IsEnabled; offscreen=$_.Current.IsOffscreen } }) | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 (Join-Path $out "$Name-tree.json")
     $rect = $window.Current.BoundingRectangle
     if ($rect.Width -le 0 -or $rect.Height -le 0 -or $rect.Width -gt 8192 -or $rect.Height -gt 8192) { throw 'Invalid window screenshot bounds' }
     $bitmap = [Drawing.Bitmap]::new([int]$rect.Width, [int]$rect.Height)
