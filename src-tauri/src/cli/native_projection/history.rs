@@ -251,6 +251,8 @@ pub(super) fn read(
                 }
                 Err(code) => return Err(code),
             }
+            let title_observed = transcript.title_priority.is_some();
+            finish_display_sampling(transcript, b, title_observed);
         }
     }
     transcripts.sort_by(|(a, _), (b, _)| b.updated.cmp(&a.updated).then(a.id.cmp(&b.id)));
@@ -439,7 +441,8 @@ fn codex_history(
             // 归档状态由代表 rollout 的容器位置决定，必须保留真实相对路径。
             transcript.source_path = path.to_owned();
             // 缓存命中的行若上次只观察到文件前缀，这个事实必须回到来源级标记：
-            finish_codex_sampling(&mut transcript, b);
+            let genuine_prompt = transcript.title_priority == Some(TitlePriority::Prompt);
+            finish_display_sampling(&mut transcript, b, genuine_prompt);
             return Ok(Some(transcript));
         }
         cache::with_route(cache_route, |cache| cache.forget(&key));
@@ -482,20 +485,21 @@ fn codex_history(
             },
         )
     });
-    finish_codex_sampling(&mut transcript, b);
+    let genuine_prompt = transcript.title_priority == Some(TitlePriority::Prompt);
+    finish_display_sampling(&mut transcript, b, genuine_prompt);
     Ok(Some(transcript))
 }
 
-// A proven Codex session does not require reading its message body to be listed.
+// A proven session does not require reading its message body to be listed.
 // Preserve desktop display warnings and fail closed if any identity is uncertain.
-fn finish_codex_sampling(transcript: &mut Transcript, budget: &mut Budget) {
+fn finish_display_sampling(transcript: &mut Transcript, budget: &mut Budget, title_observed: bool) {
     if !transcript.metadata_incomplete {
         return;
     }
     if budget.catalogue_inventory()
         && transcript.cwd.is_some()
         && uuid::Uuid::parse_str(&transcript.id).is_ok_and(|id| !id.is_nil())
-        && transcript.title_priority == Some(TitlePriority::Prompt)
+        && title_observed
     {
         transcript.metadata_incomplete = false;
     } else {

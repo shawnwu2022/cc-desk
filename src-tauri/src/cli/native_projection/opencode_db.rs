@@ -560,9 +560,10 @@ fn push_session(
     } else {
         bounded(&title, TITLE_LIMIT)
     };
+    let inventory_incomplete = invalid_title || (truncated && !budget.catalogue_inventory());
     if invalid_title {
         budget.omit_history_entry("SOURCE_INVALID_TEXT");
-    } else if truncated {
+    } else if inventory_incomplete {
         budget.retain_history_metadata_incomplete();
     }
     out.push(ResourceItem::Session {
@@ -573,7 +574,7 @@ fn push_session(
         title_unknown: invalid_title.then_some(true),
         // opencode 的 title 由模型或占位模板生成，Claude 的 Prompt/Ai/Custom 三态都不适用；缺省不发。
         title_source: None,
-        metadata_incomplete: truncated.then_some(true),
+        metadata_incomplete: inventory_incomplete.then_some(true),
         read_failure: None,
         truncated,
         archived: archived.unwrap_or(false),

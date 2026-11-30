@@ -126,7 +126,7 @@ impl Budget {
     pub(super) fn catalogue_inventory(&self) -> bool {
         self.catalogue_inventory
     }
-    fn retain_codex_sampling(&mut self, incomplete: bool) {
+    fn retain_display_sampling(&mut self, incomplete: bool) {
         if !self.catalogue_inventory {
             self.history_metadata_incomplete |= incomplete;
         }
@@ -477,7 +477,7 @@ impl Root {
                             incomplete |= end + 1 < head.len();
                             head.truncate(end + 1);
                         }
-                        budget.retain_codex_sampling(incomplete);
+                        budget.retain_display_sampling(incomplete);
                         let mut start = head.len().saturating_sub(4096);
                         if start > 0 {
                             start += head[start..]
@@ -599,7 +599,7 @@ impl Root {
         budget.checkpoint()?;
         self.current()?;
         let incomplete = (head.len() as u64) < before.len();
-        budget.retain_codex_sampling(incomplete);
+        budget.retain_display_sampling(incomplete);
         Ok(Some((head, tail, incomplete)))
     }
     /// 无打开的开销：仅取大小与修改时间，供元数据缓存命中判定使用。
@@ -912,7 +912,7 @@ impl Root {
             return Err("SOURCE_CHANGED");
         }
         let incomplete = bytes.len() as u64 != after.len();
-        budget.history_metadata_incomplete |= history_prefix && incomplete;
+        budget.retain_display_sampling(history_prefix && incomplete);
         budget.checkpoint()?;
         self.current()?;
         Ok(Some((bytes, incomplete)))
