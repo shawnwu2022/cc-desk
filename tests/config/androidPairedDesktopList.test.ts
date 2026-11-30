@@ -54,3 +54,15 @@ it('AndroidDeviceHome_PutsSavedComputersFirstAndMovesSetupIntoADisclosure', () =
   expect(devices).toContain('editDesktopAlias(desktop, name)')
   expect(devices).toContain('canUseDesktop(desktop) && backend.state(desktop) != DesktopBackend.State.REVOKED')
 })
+
+it('AndroidDesktopList_RetriesPreparingOnAForegroundOnlyBoundedReadPath', () => {
+  expect(activity).toMatch(/updateConnectionViews\(\) \{\s*loadInitialOrdinarySessions\(\);\s*schedulePreparingCatalogueRetry\(\)/)
+  expect(activity).toMatch(/onStart\(\) \{[^}]*schedulePreparingCatalogueRetry\(\)/)
+  expect(activity).toMatch(/onStop\(\) \{[^}]*removeCallbacks\(retryPreparingCatalogues\)/)
+  const retry = activity.slice(activity.indexOf('private void retryPreparingCataloguesWhileForeground('), activity.indexOf('private void refreshDesktop('))
+  expect(retry).toContain('if (!active || !projectionForeground || backend == null || controlPanel != null) return;')
+  expect(retry).toContain('DesktopBackend.State.CATALOGUE_PREPARING')
+  expect(retry).toContain('MAX_PREPARING_RETRIES')
+  expect(retry).toContain('refreshDesktop(row);')
+  expect(retry).not.toMatch(/loadArchived|loadManagement|requestControl/)
+})
