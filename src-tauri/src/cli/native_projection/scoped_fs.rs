@@ -61,6 +61,7 @@ pub(crate) struct Budget {
     entries_left: usize,
     started: Instant,
     history_metadata_incomplete: bool,
+    catalogue_inventory: bool,
     history_read_failures: std::collections::BTreeSet<&'static str>,
     history_omitted_sessions: std::collections::BTreeSet<uuid::Uuid>,
     history_anonymous_omission: bool,
@@ -77,6 +78,7 @@ impl Budget {
             entries_left: limits.entries.min(maximum.entries),
             started: Instant::now(),
             history_metadata_incomplete: false,
+            catalogue_inventory: false,
             history_read_failures: Default::default(),
             history_omitted_sessions: Default::default(),
             history_anonymous_omission: false,
@@ -116,6 +118,18 @@ impl Budget {
     }
     pub(crate) fn tracks_mutations(&self) -> bool {
         self.mutation_observations.is_some()
+    }
+    pub(super) fn for_catalogue_inventory(mut self, enabled: bool) -> Self {
+        self.catalogue_inventory = enabled;
+        self
+    }
+    pub(super) fn catalogue_inventory(&self) -> bool {
+        self.catalogue_inventory
+    }
+    fn retain_codex_sampling(&mut self, incomplete: bool) {
+        if !self.catalogue_inventory {
+            self.history_metadata_incomplete |= incomplete;
+        }
     }
     pub(crate) fn history_metadata_incomplete(&self) -> bool {
         self.history_metadata_incomplete
@@ -463,7 +477,7 @@ impl Root {
                             incomplete |= end + 1 < head.len();
                             head.truncate(end + 1);
                         }
-                        budget.history_metadata_incomplete |= incomplete;
+                        budget.retain_codex_sampling(incomplete);
                         let mut start = head.len().saturating_sub(4096);
                         if start > 0 {
                             start += head[start..]
@@ -585,9 +599,7 @@ impl Root {
         budget.checkpoint()?;
         self.current()?;
         let incomplete = (head.len() as u64) < before.len();
-        if incomplete {
-            budget.history_metadata_incomplete = true;
-        }
+        budget.retain_codex_sampling(incomplete);
         Ok(Some((head, tail, incomplete)))
     }
     /// 无打开的开销：仅取大小与修改时间，供元数据缓存命中判定使用。

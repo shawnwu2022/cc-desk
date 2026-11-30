@@ -1067,7 +1067,8 @@ impl ScopeRegistry {
                 user_config: g.user_config.as_ref(),
                 check: &check,
             };
-            let mut budget = super::scoped_fs::Budget::new(super::scoped_fs::Limits::default());
+            let mut budget = super::scoped_fs::Budget::new(super::scoped_fs::Limits::default())
+                .for_catalogue_inventory(background.is_some());
             let result = super::catalog::read(
                 &catalog,
                 &super::catalog::Options {
