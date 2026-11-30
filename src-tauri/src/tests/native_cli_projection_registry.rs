@@ -2107,28 +2107,38 @@ fn remote_catalogue_accepts_bounded_codex_display_sampling_without_losing_archiv
     }
     for (i, folder) in ["sessions", "archived_sessions"].into_iter().enumerate() {
         fs::create_dir(root.path().join(folder)).unwrap();
-        let id = format!("70000000-0000-4000-8000-{i:012}");
-        let records = [
-            serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":project.path(),"source":"cli"}}),
-            serde_json::json!({"type":"event_msg","payload":{"type":"user_message","message":"private prompt"}}),
-            serde_json::json!({"type":"event_msg","payload":{"type":"agent_message","message":"a".repeat(256 * 1024)}}),
-        ];
-        let fixture = records
-            .iter()
-            .map(|record| format!("{record}\n"))
-            .collect::<String>();
-        fs::write(
-            root.path().join(folder).join(format!("{id}.jsonl")),
-            fixture,
-        )
-        .unwrap();
+        for compressed in [false, true] {
+            let number = i * 2 + usize::from(compressed);
+            let id = format!("70000000-0000-4000-8000-{number:012}");
+            let meta = serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":project.path(),"source":"cli"}});
+            let prompt = serde_json::json!({"type":"event_msg","payload":{"type":"user_message","message":"private prompt"}});
+            let lengthy = serde_json::json!({"type":"event_msg","payload":{"type":"agent_message","message":"a".repeat(256 * 1024)}});
+            // Cross both rollout formats with and without an observed display prompt.
+            let prompt_is_late = (i == 0) == compressed;
+            let fixture = if prompt_is_late {
+                format!("{meta}\n{lengthy}\n{prompt}\n")
+            } else {
+                format!("{meta}\n{prompt}\n{lengthy}\n")
+            };
+            let bytes = if compressed {
+                zstd::stream::encode_all(fixture.as_bytes(), 1).unwrap()
+            } else {
+                fixture.into_bytes()
+            };
+            let suffix = if compressed { ".jsonl.zst" } else { ".jsonl" };
+            let file = root
+                .path()
+                .join(folder)
+                .join(format!("rollout-{id}{suffix}"));
+            fs::write(file, bytes).unwrap();
+        }
     }
     let registry = ScopeRegistry::new(4);
     let source = registry.register(configured).unwrap();
     let local_page = registry.read(&owner(), &request(source.clone())).unwrap();
     assert_eq!(local_page.history_metadata_incomplete, Some(true));
     assert!(local_page.history_read_failures.is_empty());
-    assert_eq!(local_page.items.len(), 2);
+    assert_eq!(local_page.items.len(), 4);
 
     let retained = RetainedHistory::from_owner_scope(source).unwrap();
     let receipt = super::BackgroundHistory::new(&|| false);
@@ -2139,17 +2149,58 @@ fn remote_catalogue_accepts_bounded_codex_display_sampling_without_losing_archiv
             |request| registry.read_background_history(&owner(), request, &receipt),
         )
         .unwrap();
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 4);
     assert!(rows.iter().all(|row| row.title == "Codex session"));
     assert_eq!(
         rows.iter()
             .filter(|row| row.archive == ArchiveEvidence::Archived)
             .count(),
-        1
+        2
     );
     let mut inventory = cc_desk_remote_security::session_catalogue::OrdinaryPortfolio::default();
     inventory.push(retained.key(), rows).unwrap();
-    assert_eq!(inventory.finish().unwrap().len(), 1);
+    assert_eq!(inventory.finish().unwrap().len(), 2);
+
+    // A badly formed line in the optional display-name index must not make
+    // independently validated session and archive metadata unavailable.
+    let names = root.path().join("session_index.jsonl");
+    fs::write(&names, "{malformed title index}\n").unwrap();
+    let rows = retained
+        .read(
+            n(11),
+            || Ok(()),
+            |request| registry.read_background_history(&owner(), request, &receipt),
+        )
+        .expect("a damaged optional title index must not block the remote inventory");
+    assert_eq!(rows.len(), 4);
+    assert!(rows.iter().all(|row| row.title == "Codex session"));
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.archive == ArchiveEvidence::Archived)
+            .count(),
+        2
+    );
+    fs::remove_file(names).unwrap();
+
+    // The active/archived ambiguity is still a real inventory failure, even
+    // when every physical copy has a valid identity header.
+    let active = root
+        .path()
+        .join("sessions/rollout-70000000-0000-4000-8000-000000000000.jsonl");
+    let conflicting = root
+        .path()
+        .join("archived_sessions")
+        .join(active.file_name().unwrap());
+    fs::copy(&active, &conflicting).unwrap();
+    let failure = retained
+        .read(
+            n(12),
+            || Ok(()),
+            |request| registry.read_background_history(&owner(), request, &receipt),
+        )
+        .unwrap_err();
+    assert_eq!(failure.code, "REMOTE_CATALOGUE_INCOMPLETE_HISTORY");
+    fs::remove_file(conflicting).unwrap();
 
     // A missing session identity is a genuine omission, not display sampling.
     fs::write(
@@ -2159,7 +2210,7 @@ fn remote_catalogue_accepts_bounded_codex_display_sampling_without_losing_archiv
     .unwrap();
     let failure = retained
         .read(
-            n(11),
+            n(13),
             || Ok(()),
             |request| registry.read_background_history(&owner(), request, &receipt),
         )
