@@ -4,6 +4,13 @@
 
 <!-- Generated from docs/release-notes.json by node scripts/release-notes.js docs. -->
 
+## [0.28.0-rc.13]
+
+远程会话列表
+
+- 修复正常的长 Codex、Claude 会话和显示时被截断的 OpenCode 标题阻塞桌面发布共享列表的问题。桌面还在准备时，Android 会自动重试。
+- 请使用同版本桌面和 Android 测试包。配对和共享权限不变，尚未做手机实机或生产中转验证。
+
 ## [0.28.0-rc.12]
 
 远程会话列表
