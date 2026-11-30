@@ -313,13 +313,22 @@ impl RetainedHistory {
             if page.source != self.0
                 || page.resource_kind != ResourceKind::History
                 || page.request_epoch != epoch
-                || page.state != ProjectionState::Ready
-                || page.history_metadata_incomplete == Some(true)
-                || !page.history_read_failures.is_empty()
                 || page.items.len() > usize::from(PAGE)
-                || observed.is_some_and(|stamp| stamp != page.observed_at)
+                || (page.state == ProjectionState::Ready
+                    && observed.is_some_and(|stamp| stamp != page.observed_at))
             {
                 return Err(error("REMOTE_CATALOGUE_SOURCE_CHANGED"));
+            }
+            if page.state != ProjectionState::Ready {
+                return Err(error(match page.reason.as_deref() {
+                    Some("SOURCE_SNAPSHOT_EXPIRED") => "REMOTE_CATALOGUE_SNAPSHOT_EXPIRED",
+                    _ => "REMOTE_CATALOGUE_SOURCE_CHANGED",
+                }));
+            }
+            if page.history_metadata_incomplete == Some(true)
+                || !page.history_read_failures.is_empty()
+            {
+                return Err(error("REMOTE_CATALOGUE_INCOMPLETE_HISTORY"));
             }
             observed = Some(page.observed_at);
             let page_len = page.items.len();
@@ -724,6 +733,38 @@ mod tests {
         assert_eq!(rows[0].title, "Codex session");
         assert_eq!(rows[0].lifecycle, DisplayLifecycle::History);
         assert_eq!(rows[0].archive, ArchiveEvidence::Archived);
+    }
+
+    #[test]
+    fn remote_catalogue_keeps_failure_closed_but_distinguishes_incomplete_from_expired() {
+        let retained = RetainedHistory::from_owner_scope(expected_source()).unwrap();
+        for (first_page_incomplete, expected) in [
+            (true, "REMOTE_CATALOGUE_INCOMPLETE_HISTORY"),
+            (false, "REMOTE_CATALOGUE_SNAPSHOT_EXPIRED"),
+        ] {
+            let result = retained.read(
+                number("3"),
+                || Ok(()),
+                |request| {
+                    let mut response = page(
+                        request,
+                        vec![row("a", TitleSource::Prompt, false)],
+                        "4",
+                        request.offset == 0,
+                    );
+                    if first_page_incomplete {
+                        response.history_metadata_incomplete = Some(true);
+                        response.history_read_failures = vec!["SOURCE_INVALID_TEXT"];
+                    } else if request.offset != 0 {
+                        response.state = ProjectionState::Unavailable;
+                        response.reason = Some("SOURCE_SNAPSHOT_EXPIRED".into());
+                        response.items.clear();
+                    }
+                    Ok(response)
+                },
+            );
+            assert_eq!(result.unwrap_err().code, expected);
+        }
     }
 
     #[test]

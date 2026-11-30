@@ -1330,11 +1330,13 @@ impl CatalogueOwner {
         if !matches!(&self.retained, RouteSource::ReadAll(..)) {
             return;
         }
+        let last_diagnostic = Arc::new(parking_lot::Mutex::new(None));
         loop {
             if *stop.borrow() || stop.has_changed().is_err() {
                 return;
             }
             let observed = std::time::Instant::now();
+            let last_diagnostic = last_diagnostic.clone();
             let owner = self.clone();
             let worker_stop = stop.clone();
             if let Some(mut worker) = CatalogueScan::try_start(&CATALOGUE_SCAN_SLOT, move |route| {
@@ -1365,11 +1367,43 @@ impl CatalogueOwner {
                         &cancelled,
                     )
                 });
-                match rows {
+                let status = match rows {
                     Ok(rows) if current().is_ok() => {
-                        snapshot.publish_observed(generation, observed, rows);
+                        if snapshot.publish_observed(generation, observed, rows) {
+                            "ready"
+                        } else {
+                            "publication_rejected"
+                        }
                     }
-                    _ => snapshot.discard(),
+                    Ok(_) => {
+                        snapshot.discard();
+                        "authority_changed"
+                    }
+                    Err(error) => {
+                        snapshot.discard();
+                        match error.code.as_str() {
+                            "REMOTE_CATALOGUE_INCOMPLETE_HISTORY" => "incomplete_history",
+                            "REMOTE_CATALOGUE_SNAPSHOT_EXPIRED" => "continuation_expired",
+                            "REMOTE_CATALOGUE_READ_BUDGET" => "read_budget",
+                            "SOURCE_BUSY" => "source_busy",
+                            "REMOTE_MANAGEMENT_SCOPE_CHANGED" | "SCOPE_REVOKED" | "FORBIDDEN" => {
+                                "authority_changed"
+                            }
+                            _ => "source_failed",
+                        }
+                    }
+                };
+                // Transition-only fixed diagnostics. No source names, paths,
+                // session data, peer identifiers, or original errors.
+                let mut previous = last_diagnostic.lock();
+                if previous.as_ref() != Some(&status) {
+                    *previous = Some(status);
+                    log::info!(
+                        target: "remote_catalogue",
+                        "desktop_cache outcome={} elapsed_ms={}",
+                        status,
+                        observed.elapsed().as_millis()
+                    );
                 }
             }) {
                 tokio::select! {
