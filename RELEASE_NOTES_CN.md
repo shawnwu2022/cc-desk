@@ -4,6 +4,13 @@
 
 <!-- Generated from docs/release-notes.json by node scripts/release-notes.js docs. -->
 
+## [0.28.0-rc.14]
+
+远程会话列表热修
+
+- 修复已确认身份的 Codex 会话因暂时读不到标题而阻塞整个共享列表的问题，包括压缩历史和可选标题索引无法读取的情况。
+- 配对和共享权限不变。请使用同版本桌面和 Android 测试包；尚未验证手机实机和生产中转。
+
 ## [0.28.0-rc.13]
 
 远程会话列表

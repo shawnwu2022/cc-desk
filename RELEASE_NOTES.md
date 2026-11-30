@@ -4,6 +4,13 @@
 
 <!-- Generated from docs/release-notes.json by node scripts/release-notes.js docs. -->
 
+## [0.28.0-rc.14]
+
+Remote session list hotfix
+
+- Fixed verified Codex sessions without an immediately readable title blocking the whole shared list. This covers compressed history and an unreadable optional title index.
+- Pairing and permissions are unchanged. Use matching desktop and Android test builds. Physical-phone and production-relay acceptance remain unverified.
+
 ## [0.28.0-rc.13]
 
 Remote session list
