@@ -4,6 +4,13 @@
 
 <!-- Generated from docs/release-notes.json by node scripts/release-notes.js docs. -->
 
+## [0.28.0-rc.13]
+
+Remote session list
+
+- Fixed valid long Codex and Claude sessions and clipped OpenCode titles blocking the desktop from publishing the shared list. Android retries while the desktop is preparing it.
+- Use matching desktop and Android test builds. Pairing and sharing permissions are unchanged. Physical-phone and production-relay acceptance are unverified.
+
 ## [0.28.0-rc.12]
 
 Remote session list

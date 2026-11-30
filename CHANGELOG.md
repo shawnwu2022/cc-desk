@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.28.0-rc.13] - 2026-11-30
+
+### Fixed
+
+- Publish the shared session list when a valid long Codex or Claude session or a clipped OpenCode title is present. Genuine incomplete reads still prevent an incorrect snapshot from being published.
+- Retry the read-only catalogue while Android is visible if the desktop is still preparing it. A phone refresh never triggers a history scan.
+
+### Validation
+
+- Use matching desktop and Android test builds. Pairing and sharing permissions are unchanged. Physical-phone and production-relay acceptance are unverified.
+
 ## [0.28.0-rc.12] - 2026-11-29
 
 ### Changed
