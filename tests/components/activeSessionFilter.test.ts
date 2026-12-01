@@ -43,6 +43,21 @@ function rows() { return wrapper.findAll('[data-session-row]').map(row => row.at
 function toggle() { return wrapper.get('button[data-active-session-filter]') }
 
 describe('Active session quick filter', () => {
+  it('returns focus to the session search after clearing with the button', async () => {
+    panel([group([session('needle idle'), session('other idle')])])
+    const search = wrapper.get<HTMLInputElement>('.search-box input')
+    await search.setValue('needle')
+    const clear = wrapper.get<HTMLButtonElement>('button[aria-label="Clear search"]')
+    clear.element.focus()
+    expect(document.activeElement).toBe(clear.element)
+    await clear.trigger('click')
+    expect(search.element.value).toBe('')
+    expect(wrapper.find('button[aria-label="Clear search"]').exists()).toBe(false)
+    expect(document.activeElement).toBe(search.element)
+    await search.setValue('other')
+    expect(rows()).toEqual(['other idle'])
+  })
+
   // 默认显示历史，开启后以打开身份覆盖空闲、等待、结束等状态，不依据标题或时间猜测。
   it('ActiveFilter_OpenLifecycle_001', async () => {
     const opened = [

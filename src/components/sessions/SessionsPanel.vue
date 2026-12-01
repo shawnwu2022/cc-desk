@@ -53,11 +53,18 @@ const activeSessionsOnly = ref(false)
 const panel = ref<HTMLElement | null>(null)
 const searchInput = ref<InstanceType<typeof AppInput> | null>(null)
 const quickSwitch = ref(false)
+function searchField(): HTMLInputElement | null {
+  return searchInput.value?.$el.querySelector('input') ?? null
+}
+function clearSearch() {
+  searchQuery.value = ''
+  if (props.active) searchField()?.focus()
+}
 async function focusSearch() {
   quickSwitch.value = true
   await nextTick()
   if (props.active) {
-    const input = searchInput.value?.$el.querySelector('input') as HTMLInputElement | null
+    const input = searchField()
     input?.focus(); input?.select()
   }
 }
@@ -244,7 +251,7 @@ function onKeydown(event: KeyboardEvent) {
     </PanelHeader>
     <div class="search-box">
       <AppInput ref="searchInput" v-model="searchQuery" class="search-input" size="compact" :aria-label="t('searchSessions')" :placeholder="t('searchSessions')" />
-      <IconButton v-if="searchQuery" :label="t('clearSearch')" @click="searchQuery = ''">
+      <IconButton v-if="searchQuery" :label="t('clearSearch')" @click="clearSearch">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 6 12 12M18 6 6 18" /></svg>
       </IconButton>
     </div>
