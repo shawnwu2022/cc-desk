@@ -1156,7 +1156,13 @@ public final class MainActivity extends Activity {
         entries.setSaveEnabled(false);
         ScrollView scroll = pairingDialogContent(entries);
         scroll.setSaveEnabled(false);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(row.title).setView(scroll)
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        TextView notice = home.body(panel, "", 14);
+        notice.setSaveEnabled(false);
+        notice.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        panel.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(row.title).setView(panel)
             .setNegativeButton("关闭", null).setNeutralButton("上一页", null)
             .setPositiveButton("下一页", null).create();
         transcriptDialog = dialog;
@@ -1172,7 +1178,7 @@ public final class MainActivity extends Activity {
         if (dialog.getWindow() != null)
             dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.show();
-        requestTranscriptPage(dialog, scroll, entries, desktop, row, 0);
+        requestTranscriptPage(dialog, scroll, entries, notice, desktop, row, 0);
     }
 
     private void closeTranscript() {
@@ -1185,7 +1191,7 @@ public final class MainActivity extends Activity {
         dialog.dismiss();
     }
 
-    private void requestTranscriptPage(AlertDialog dialog, ScrollView scroll, LinearLayout entries,
+    private void requestTranscriptPage(AlertDialog dialog, ScrollView scroll, LinearLayout entries, TextView notice,
             DesktopBackend.Desktop desktop, NativeDesktopBackend.CatalogueRow row, int offset) {
         if (transcriptDialog != dialog || !projectionForeground || !canUseDesktop(desktop)) return;
         boolean archived = backend.archiveCatalogue(desktop);
@@ -1194,35 +1200,37 @@ public final class MainActivity extends Activity {
         previous.setText("上一页");
         previous.setEnabled(false);
         next.setEnabled(false);
-        entries.removeAllViews();
-        home.body(entries, "正在读取这条会话…", 14);
+        notice.setVisibility(android.view.View.VISIBLE);
+        notice.setText("正在读取这段会话…");
         backend.readHistory(desktop, identities, row, offset, page -> {
             if (transcriptDialog != dialog || !dialog.isShowing() || !projectionForeground) return;
-            entries.removeAllViews();
-            scroll.scrollTo(0, 0);
             if (!canUseDesktop(desktop) || backend.state(desktop) != DesktopBackend.State.CATALOGUE_READY) {
-                home.body(entries, "暂无法读取。请关闭窗口，刷新会话列表后重试。", 14);
+                entries.removeAllViews();
+                notice.setText("暂无法读取。请关闭窗口，刷新会话列表后重试。");
                 return;
             }
             if (page == null) {
-                home.body(entries, "未能读取。检查电脑连接，或刷新列表后重试。", 14);
+                notice.setText("未能读取。检查电脑连接，或刷新列表后重试。");
                 next.setEnabled(true);
                 next.setText("重试");
-                next.setOnClickListener(v -> requestTranscriptPage(dialog, scroll, entries, desktop, row, offset));
+                next.setOnClickListener(v -> requestTranscriptPage(dialog, scroll, entries, notice, desktop, row, offset));
                 previous.setEnabled(true);
                 previous.setText("刷新列表");
                 previous.setOnClickListener(v -> refreshTranscriptCatalogue(dialog, desktop, archived));
                 return;
             }
+            entries.removeAllViews();
+            scroll.scrollTo(0, 0);
+            notice.setVisibility(android.view.View.GONE);
             if (page.messages.isEmpty()) home.body(entries, "此页没有可显示的消息。", 14);
             for (NativeDesktopBackend.HistoryMessage message : page.messages)
                 home.conversationMessage(entries, message.assistant, message.text, message.truncated);
             previous.setEnabled(offset > 0);
-            previous.setOnClickListener(v -> requestTranscriptPage(dialog, scroll, entries, desktop, row,
+            previous.setOnClickListener(v -> requestTranscriptPage(dialog, scroll, entries, notice, desktop, row,
                 offset - NativeDesktopBackend.HISTORY_PAGE_SIZE));
             next.setText("下一页");
             next.setEnabled(page.hasMore);
-            next.setOnClickListener(v -> requestTranscriptPage(dialog, scroll, entries, desktop, row,
+            next.setOnClickListener(v -> requestTranscriptPage(dialog, scroll, entries, notice, desktop, row,
                 offset + NativeDesktopBackend.HISTORY_PAGE_SIZE));
         });
     }

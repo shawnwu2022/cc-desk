@@ -93,12 +93,13 @@ it('AndroidSessionBrowser_DeviceAliasIsNormalizedOncePerFallbackRender', () => {
 it('AndroidSessionBrowser_HistoryStateLossReplacesLoadingWithoutPaintingStalePage', () => {
   const main = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
   const history = main.slice(main.indexOf('private void requestTranscriptPage('), main.indexOf('private boolean renderDesktop('))
-  expect(history).toMatch(/if \(transcriptDialog != dialog \|\| !dialog\.isShowing\(\) \|\| !projectionForeground\) return;\s+entries\.removeAllViews\(\);/)
+  expect(history).toMatch(/if \(transcriptDialog != dialog \|\| !dialog\.isShowing\(\) \|\| !projectionForeground\) return;/)
   const unavailable = history.match(/if \(!canUseDesktop\(desktop\) \|\| backend\.state\(desktop\) != DesktopBackend\.State\.CATALOGUE_READY\) \{([^}]+)\}/)?.[1]
+  expect(unavailable).toContain('entries.removeAllViews();')
   expect(unavailable).toContain('刷新会话列表后重试')
   expect(unavailable).toContain('return;')
   expect(history.indexOf('刷新会话列表后重试')).toBeLessThan(history.indexOf('page.messages'))
-  expect(history).toContain('next.setOnClickListener(v -> requestTranscriptPage(dialog, scroll, entries, desktop, row, offset));')
+  expect(history).toContain('next.setOnClickListener(v -> requestTranscriptPage(dialog, scroll, entries, notice, desktop, row, offset));')
 })
 
 it('AndroidProjects_CurrentSourceDoesNotClearOrReloadItsList', () => {
@@ -157,4 +158,12 @@ it('uses the visible archive scope for both toolbar and pull-to-refresh', () => 
   expect(ui).toContain('this::refreshSelected')
   const refresh = ui.slice(ui.indexOf('private void refreshSelected()'), ui.indexOf('void refresh()'))
   expect(refresh).toMatch(/if \(!canRefreshRow\(row\)\) continue;\s*if \(backend\.archiveCatalogueRequested\(row\)\) loadArchived\(row\);\s*else refreshDesktop\(row\);/)
+})
+
+it('keeps the currently displayed history page until a replacement succeeds', () => {
+  const ui = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
+  const history = ui.slice(ui.indexOf('private void requestTranscriptPage('), ui.indexOf('private void refreshTranscriptCatalogue('))
+  expect(history).toMatch(/notice\.setText\("正在读取这段会话…"\);/)
+  expect(history.slice(0, history.indexOf('backend.readHistory'))).not.toContain('entries.removeAllViews()')
+  expect(history).toMatch(/if \(page == null\) \{\s*notice\.setText[\s\S]*?return;\s*\}\s*entries\.removeAllViews\(\);\s*scroll\.scrollTo\(0, 0\);/)
 })
