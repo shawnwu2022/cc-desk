@@ -125,6 +125,13 @@ function startRename() {
   menuOpen.value = false
   emit('menu-action', props.session.id, 'rename')
 }
+function onRenameKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  if (event.key === 'Enter') commitRename()
+  else cancelRename()
+}
+
 function commitRename() {
   if (!isRenaming.value || isSaving.value) return
   const title = renameValue.value.trim()
@@ -218,7 +225,7 @@ function preventReferenceNativeDrag(event: DragEvent) {
       <AppTooltip v-if="isRenaming" class="session-title-tooltip" :text="session.renameTarget ? t(session.renameTarget === 'resume-source' ? 'sessionRenameResumeSourceHint' : 'sessionRenameHistoryRecordHint', { id: session.nativeSessionId }) : ''">
         <AppInput ref="renameInput" v-model="renameValue" class="rename-input" size="compact"
           :aria-label="t('sessionRenameLabel')" :invalid="renameInvalid" :disabled="isSaving"
-          @click.stop @keydown.enter.stop.prevent="commitRename" @keydown.esc.stop.prevent="cancelRename" />
+          @click.stop @keydown.enter.stop="onRenameKeydown" @keydown.esc.stop="onRenameKeydown" />
       </AppTooltip>
       <AppTooltip v-else class="session-title-tooltip" :text="session.title">
         <span class="session-name" tabindex="0">{{ session.title }}</span>

@@ -7,7 +7,9 @@ import { readFileSync } from 'node:fs'
 import SettingsView from '@/components/settings/SettingsView.vue'
 import AppShell from '@/components/shell/AppShell.vue'
 import NewSessionMenu from '@/components/sessions/NewSessionMenu.vue'
+import NewSessionDialog from '@/components/sessions/NewSessionDialog.vue'
 import { useAppStore } from '@/stores/app'
+import { useCliSupportStore } from '@/stores/cliSupport'
 import { useSidebarStore } from '@/stores/sidebar'
 import { useShellStore } from '@/stores/shell'
 import { useUnifiedSessionsStore } from '@/stores/unifiedSessions'
@@ -383,4 +385,39 @@ it('Settings_CliSupportLabelsAndCreationStayInSync_022', async () => {
   expect(toggle.attributes('aria-label')).toContain('启用')
   expect(toggle.attributes('aria-pressed')).toBe('false')
   expect(document.querySelector('[data-item-id=opencode]')).toBeNull()
+})
+
+it('keeps the chooser and Options on the same effective default without replacing the saved tool', async () => {
+  const app = useAppStore(), support = useCliSupportStore(), draft = useNewSessionDraftStore()
+  const project = { projectKey: '/work/synthetic', projectPath: '/work/synthetic' }
+  app.defaultNewCli = 'claude'
+  support.setCliEnabled('claude', false)
+  support.setCliEnabled('codex', false)
+  support.setCliEnabled('opencode', true)
+  support.setCliEnabled('antigravity', true)
+  draft.openChooser(project)
+  const menu = mount(NewSessionMenu, {
+    props: { open: true, anchor: { x: 10, y: 10 }, onSelect: intent => { if (intent === 'options') draft.open(project) } },
+    global: { plugins: [i18n] }, attachTo: document.body,
+  })
+  const options = mount(NewSessionDialog, { global: { plugins: [i18n] }, attachTo: document.body })
+  wrappers.push(menu, options)
+  await flushPromises()
+  const firstTool = () => document.querySelector('[role="menuitem"]')?.getAttribute('data-item-id')
+  const openOptions = async () => {
+    document.querySelector<HTMLButtonElement>('[data-item-id="options"]')!.click()
+    await flushPromises()
+    return document.querySelector<HTMLSelectElement>('[role="dialog"] select')?.value
+  }
+  const selected = await openOptions()
+  expect(selected).toBe('opencode')
+  expect(firstTool()).toBe(selected)
+  expect(app.defaultNewCli).toBe('claude')
+
+  draft.visible = false
+  support.setCliEnabled('claude', true)
+  await flushPromises()
+  expect(firstTool()).toBe('claude')
+  expect(await openOptions()).toBe('claude')
+  expect(app.defaultNewCli).toBe('claude')
 })

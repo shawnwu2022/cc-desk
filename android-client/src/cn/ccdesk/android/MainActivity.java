@@ -206,10 +206,12 @@ public final class MainActivity extends Activity {
         if (scrollY > 0 && (paletteSource == null || scrollScope != null)) {
             RemoteHomeView shown = home;
             SessionBrowser browser = sessionBrowser;
+            long generation = browser == null ? 0 : browser.scrollResultGeneration;
             WorkbenchScope expectedScope = scrollScope;
             shown.scroll.post(() -> {
-                if (home == shown && (expectedScope == null || sessionBrowser == browser && projectionForeground
-                    && expectedScope.matches(workbenchScope(browser.rows)))) shown.scroll.scrollTo(0, scrollY);
+                if (home == shown && (browser == null || browser.canRestoreScroll(shown, generation))
+                    && (expectedScope == null || expectedScope.matches(workbenchScope(browser.rows))))
+                    shown.scroll.scrollTo(0, scrollY);
             });
         }
     }
@@ -522,6 +524,7 @@ public final class MainActivity extends Activity {
     private final class SessionBrowser {
         private List<DesktopBackend.Desktop> rows;
         private WorkbenchScope renderedScope;
+        private long scrollResultGeneration;
         private final Button scope;
         private final Button refreshButton;
         private final Button newButton;
@@ -689,6 +692,7 @@ public final class MainActivity extends Activity {
             } catch (IOException denied) {
                 rows = java.util.Collections.emptyList();
                 renderedScope = null;
+                scrollResultGeneration++;
                 flatCatalogue.clear();
                 setToolbarVisible(false);
                 results.removeAllViews();
@@ -743,11 +747,17 @@ public final class MainActivity extends Activity {
             if (count > 0) text.append('\n').append(count).append(suffix);
         }
 
+        private boolean canRestoreScroll(RemoteHomeView page, long generation) {
+            return active && projectionForeground && home == page && sessionBrowser == this
+                && scrollResultGeneration == generation;
+        }
+
         private void renderResults(boolean preserveScroll) {
             RemoteHomeView page = home;
             int savedScroll = page.scroll.getScrollY();
             setToolbarVisible(!rows.isEmpty());
             if (rows.isEmpty()) {
+                scrollResultGeneration++;
                 flatCatalogue.clear();
                 results.removeAllViews();
                 LinearLayout card = home.card(results);
@@ -765,7 +775,11 @@ public final class MainActivity extends Activity {
             String query = SessionTitleFilter.normalize(search.getText());
             List<WorkbenchFlatCatalogue.Source<DesktopBackend.Desktop, NativeDesktopBackend.CatalogueRow>> sources =
                 chosen == null ? flatCatalogueSources() : null;
-            if (flatCatalogue.alreadyPainted(sources, query, filter)) return;
+            if (flatCatalogue.alreadyPainted(sources, query, filter)) {
+                if (!preserveScroll) scrollResultGeneration++;
+                return;
+            }
+            long generation = ++scrollResultGeneration;
             flatCatalogue.clear();
             results.removeAllViews();
             SessionSearchCoverage coverage = new SessionSearchCoverage();
@@ -792,9 +806,9 @@ public final class MainActivity extends Activity {
                 home.action(card, "清除搜索", false, () -> search.setText(""));
             }
             if (flat && projectionForeground) flatCatalogue.remember(sources, query, filter);
-            if (preserveScroll && savedScroll > 0) {
+            if (preserveScroll && projectionForeground && savedScroll > 0) {
                 page.scroll.post(() -> {
-                    if (home == page && sessionBrowser == this && query.equals(SessionTitleFilter.normalize(search.getText())))
+                    if (canRestoreScroll(page, generation) && query.equals(SessionTitleFilter.normalize(search.getText())))
                         page.scroll.scrollTo(0, savedScroll);
                 });
             }
@@ -1484,12 +1498,15 @@ public final class MainActivity extends Activity {
         projectionForeground = false;
         projectForegroundReady = false;
         projectForegroundEpoch++;
-        if (sessionBrowser != null) sessionBrowser.flatCatalogue.clear();
         closeTranscript();
         if (backend != null) backend.projectForeground(false);
         sessionRetryHandler.removeCallbacks(retryOrdinarySessions);
         sessionRetryHandler.removeCallbacks(retryPreparingCatalogues);
         preparingRetries.clear();
+        if (sessionBrowser != null) {
+            sessionBrowser.scrollResultGeneration++;
+            sessionBrowser.flatCatalogue.clear();
+        }
         if (controlPanel != null) leaveControl(true);
         if (showingProjects) {
             clearProjectPage();

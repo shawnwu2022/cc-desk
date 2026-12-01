@@ -11,6 +11,7 @@ const emit = defineEmits<{ 'update:open': [open: boolean]; select: [intent: NonN
 const { t } = useI18n()
 const app = useAppStore()
 const support = useCliSupportStore()
+const defaultTool = computed(() => support.fallbackDefault(app.defaultNewCli))
 const menu = ref<InstanceType<typeof AppMenu> | null>(null)
 const position = ref({ left: '8px', top: '8px' })
 const items = computed(() => [
@@ -18,7 +19,7 @@ const items = computed(() => [
   support.isEnabled('codex') ? { id: 'codex', label: props.availability.codex === 'unavailable' ? t('newSessionToolUnavailable', { cli: 'Codex CLI' }) : 'Codex CLI', disabled: props.availability.codex === 'unavailable' } : null,
   support.isEnabled('antigravity') ? { id: 'antigravity', label: props.availability.antigravity === 'unavailable' ? t('newSessionToolUnavailable', { cli: 'Antigravity CLI' }) : 'Antigravity CLI', disabled: props.availability.antigravity === 'unavailable' } : null,
   support.isEnabled('opencode') ? { id: 'opencode', label: props.availability.opencode === 'unavailable' ? t('newSessionToolUnavailable', { cli: 'opencode' }) : 'opencode', disabled: props.availability.opencode === 'unavailable' } : null,
-].filter(item => item !== null).sort((left, right) => Number(right.id === app.defaultNewCli) - Number(left.id === app.defaultNewCli)).concat([
+].filter(item => item !== null).sort((left, right) => Number(right.id === defaultTool.value) - Number(left.id === defaultTool.value)).concat([
   { id: 'restore', label: t('newSessionRestore'), disabled: false }, { id: 'options', label: t('newSessionMoreOptions'), disabled: false },
 ]))
 async function place() {
