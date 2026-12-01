@@ -58,6 +58,7 @@ public final class MainActivity extends Activity {
     private DesktopStore store;
     private NativeDesktopBackend backend;
     private boolean restoringDevices;
+    private UUID recheckingSavedDesktop;
     private boolean pairingPending;
     private boolean enrollmentStarted;
     private boolean cancellingEnrollment;
@@ -406,8 +407,13 @@ public final class MainActivity extends Activity {
                 DesktopBackend.State state = backend.state(row);
                 home.status(card, deviceStatus(state, row.localId), isEngaged(state));
             } else {
-                home.status(card, "已保存 · 配对凭据尚未验证", false);
+                boolean checking = restoringDevices || row.localId.equals(recheckingSavedDesktop);
+                home.status(card, checking ? "正在验证本机配对凭据…" : "已保存 · 配对凭据尚未验证", checking);
                 home.body(card, "凭据验证前无法查看远程会话。", 15);
+                if (backend != null && !checking) {
+                    home.action(card, "重新验证配对凭据", false, () -> retrySavedDesktop(row))
+                        .setEnabled(recheckingSavedDesktop == null);
+                }
             }
             if (canUseDesktop(row) && backend.state(row) != DesktopBackend.State.REVOKED) {
                 home.action(card, "查看会话", true, () -> {
@@ -463,6 +469,18 @@ public final class MainActivity extends Activity {
             }
             home.action(card, "添加电脑", true, this::showPairingOptions).setEnabled(backend != null);
         }
+    }
+
+    private void retrySavedDesktop(DesktopBackend.Desktop desktop) {
+        if (!active || !projectionForeground || backend == null || restoringDevices
+                || recheckingSavedDesktop != null || canUseDesktop(desktop)) return;
+        recheckingSavedDesktop = desktop.localId;
+        render();
+        backend.recheckSavedDesktop(desktop, identities, () -> {
+            recheckingSavedDesktop = null;
+            if (active && !showingSessions && !showingProjects && !showingSettings)
+                render();
+        });
     }
 
     private void showDeviceSettings(DesktopBackend.Desktop desktop, String name, android.view.View anchor) {
@@ -1080,24 +1098,47 @@ public final class MainActivity extends Activity {
             ? MobileSessionActions.forOpenCatalogue(row.manageable(), row.readable())
             : MobileSessionActions.forClosedCatalogue(row.manageable(), row.readable());
         home.sessionSheet(row.title, sessionLocation(name, row) + " · " + WorkbenchFilter.displayLabel(row.lifecycle), actions, action -> {
-                if (!showingSessions || !projectionForeground || !canUseDesktop(desktop) ||
-                    !backend.catalogueRows(desktop).contains(row)) return;
+                if (!currentCatalogueActionTarget(desktop, row)) return;
                 switch (action) {
                     case READ_HISTORY: openTranscript(desktop, row); break;
                     case RESUME_CLOSED:
                     case CONTINUE_WRITABLE:
                     case ARCHIVE:
-                        backend.executeCatalogueAction(desktop, identities, row, action, null); break;
+                        dispatchCatalogueAction(desktop, row, action, null); break;
                     case CLOSE:
                         confirmSessionClose(name, row.title, () ->
-                            backend.executeCatalogueAction(desktop, identities, row, action, null));
+                            dispatchCatalogueAction(desktop, row, action, null));
                         break;
                     case RENAME:
                         askSessionTitle(row.title, title ->
-                            backend.executeCatalogueAction(desktop, identities, row, action, title));
+                            dispatchCatalogueAction(desktop, row, action, title));
                         break;
                 }
             });
+    }
+
+    private boolean currentCatalogueActionTarget(DesktopBackend.Desktop desktop, NativeDesktopBackend.CatalogueRow row) {
+        if (!active || !showingSessions || !projectionForeground || !canUseDesktop(desktop)) return false;
+        if (backend.catalogueRows(desktop).contains(row)) return true;
+        showCatalogueActionNotDispatched(desktop);
+        return false;
+    }
+
+    private void showCatalogueActionNotDispatched(DesktopBackend.Desktop desktop) {
+        if (!active || !showingSessions || !projectionForeground || !canUseDesktop(desktop)) return;
+        android.widget.Toast.makeText(this, "会话已变化或列表正在刷新。操作未执行，请刷新列表后重选。",
+            android.widget.Toast.LENGTH_LONG).show();
+    }
+
+    private void dispatchCatalogueAction(DesktopBackend.Desktop desktop, NativeDesktopBackend.CatalogueRow row,
+            MobileSessionActions action, String title) {
+        if (!currentCatalogueActionTarget(desktop, row)) return;
+        long epoch = catalogueForegroundEpoch;
+        UUID scope = selected;
+        backend.executeCatalogueAction(desktop, identities, row, action, title, () -> {
+            if (epoch == catalogueForegroundEpoch && java.util.Objects.equals(scope, selected))
+                showCatalogueActionNotDispatched(desktop);
+        });
     }
 
     private void openTranscript(DesktopBackend.Desktop desktop, NativeDesktopBackend.CatalogueRow row) {
@@ -1139,8 +1180,10 @@ public final class MainActivity extends Activity {
     private void requestTranscriptPage(AlertDialog dialog, ScrollView scroll, LinearLayout entries,
             DesktopBackend.Desktop desktop, NativeDesktopBackend.CatalogueRow row, int offset) {
         if (transcriptDialog != dialog || !projectionForeground || !canUseDesktop(desktop)) return;
+        boolean archived = backend.archiveCatalogue(desktop);
         Button previous = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
         Button next = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        previous.setText("上一页");
         previous.setEnabled(false);
         next.setEnabled(false);
         entries.removeAllViews();
@@ -1158,6 +1201,9 @@ public final class MainActivity extends Activity {
                 next.setEnabled(true);
                 next.setText("重试");
                 next.setOnClickListener(v -> requestTranscriptPage(dialog, scroll, entries, desktop, row, offset));
+                previous.setEnabled(true);
+                previous.setText("刷新列表");
+                previous.setOnClickListener(v -> refreshTranscriptCatalogue(dialog, desktop, archived));
                 return;
             }
             if (page.messages.isEmpty()) home.body(entries, "此页没有可显示的消息。", 14);
@@ -1171,6 +1217,14 @@ public final class MainActivity extends Activity {
             next.setOnClickListener(v -> requestTranscriptPage(dialog, scroll, entries, desktop, row,
                 offset + NativeDesktopBackend.HISTORY_PAGE_SIZE));
         });
+    }
+
+    private void refreshTranscriptCatalogue(AlertDialog dialog, DesktopBackend.Desktop desktop, boolean archived) {
+        if (transcriptDialog != dialog || !projectionForeground || !showingSessions
+                || !canUseDesktop(desktop)) return;
+        closeTranscript();
+        if (archived) loadArchived(desktop);
+        else refreshDesktop(desktop);
     }
 
     private boolean renderDesktop(LinearLayout target, DesktopBackend.Desktop desktop, String name,

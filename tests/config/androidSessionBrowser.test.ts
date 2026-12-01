@@ -108,3 +108,32 @@ it('AndroidProjects_CurrentSourceDoesNotClearOrReloadItsList', () => {
   expect(choice).toMatch(/DesktopBackend\.State\.REVOKED\) return;\s+if \(sameProjectDesktop\(projectDesktop, target\)\) return;\s+clearProjectPage\(\);/)
   expect(choice).toMatch(/projectDesktop = target;\s+render\(\);\s+if \(backend\.projectReadState\(target\) == NativeDesktopBackend\.ProjectReadState\.IDLE\)\s+backend\.loadProjects\(target, identities\);/)
 })
+
+it('AndroidSessionBrowser_TranscriptFailureCanRefreshTheSameCatalogueAndReselect', () => {
+  const main = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
+  const history = main.slice(main.indexOf('private void requestTranscriptPage('), main.indexOf('private boolean renderDesktop('))
+  expect(history).toContain('boolean archived = backend.archiveCatalogue(desktop);')
+  expect(history).toMatch(/if \(page == null\) \{[\s\S]*?previous\.setEnabled\(true\);\s+previous\.setText\("刷新列表"\);\s+previous\.setOnClickListener\(v -> refreshTranscriptCatalogue\(dialog, desktop, archived\)\);/)
+  expect(history).toMatch(/if \(transcriptDialog != dialog \|\| !projectionForeground \|\| !showingSessions\s+\|\| !canUseDesktop\(desktop\)\) return;\s+closeTranscript\(\);\s+if \(archived\) loadArchived\(desktop\);\s+else refreshDesktop\(desktop\);/)
+  expect(history).toContain('previous.setText("上一页");')
+})
+
+it('AndroidSessionBrowser_StaleSelectionStopsBeforeDispatchAndExplainsReselection', () => {
+  const main = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
+  const menu = main.slice(main.indexOf('private void showCatalogueActions('), main.indexOf('private void openTranscript('))
+  expect(menu).toContain('if (!currentCatalogueActionTarget(desktop, row)) return;')
+  expect(menu).toMatch(/\(\) ->\s+dispatchCatalogueAction\(desktop, row, action, null\)/)
+  expect(menu).toMatch(/title ->\s+dispatchCatalogueAction\(desktop, row, action, title\)/)
+  expect(menu).toMatch(/if \(!currentCatalogueActionTarget\(desktop, row\)\) return;[\s\S]*?backend\.executeCatalogueAction/)
+  expect(menu).toMatch(/if \(backend\.catalogueRows\(desktop\)\.contains\(row\)\) return true;\s+showCatalogueActionNotDispatched\(desktop\);/)
+  expect(menu).toContain('操作未执行，请刷新列表后重选。')
+  expect(menu.match(/backend\.executeCatalogueAction\(/g)).toHaveLength(1)
+})
+
+it('AndroidSessionBrowser_QueuedStaleActionReportsBeforeAnyRemoteCall', () => {
+  const backend = readFileSync('android-client/src/cn/ccdesk/android/NativeDesktopBackend.java', 'utf8')
+  const gate = backend.slice(backend.indexOf('java.util.function.BooleanSupplier foreground, Runnable notDispatched)'), backend.indexOf('c.requestedManagementReference = picked'))
+  expect(gate).toMatch(/!c\.catalogue\.contains\(picked\)\)\) \{\s*if \(notDispatched != null\) activity\.runOnUiThread\(notDispatched\);\s*return;/)
+  const main = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
+  expect(main).toMatch(/if \(epoch == catalogueForegroundEpoch && java\.util\.Objects\.equals\(scope, selected\)\)\s*showCatalogueActionNotDispatched\(desktop\);/)
+})
