@@ -1274,3 +1274,107 @@ fn remote_catalogue_opencode_bounded_title_does_not_truncate_inventory() {
         vec!["SOURCE_INVALID_TEXT"]
     );
 }
+
+fn assert_registered_opencode_inventory_keeps_generic_messages_unsupported(v2: bool) {
+    use crate::cli::native_projection::catalog::{read, Catalog, Options};
+    use crate::cli::native_projection::scoped_fs::Budget;
+    use crate::cli::native_projection::wire::ResourceKind;
+    use crate::cli::types::CliKind;
+
+    let fixture = Fixture::new();
+    let conn = fixture.conn();
+    let (id, prompt) = if v2 {
+        ("ses_transcript_v2", "synthetic v2 prompt")
+    } else {
+        ("ses_transcript_v1", "synthetic v1 prompt")
+    };
+    fixture.register_project(&conn, "p1");
+    let directory = fixture.project.to_str().unwrap();
+    // The checked-in 1.19.0 transition fixture still declares session_message's
+    // foreign key against session. The old session row deliberately coexists
+    // with the v2 row, but only the v2 title can be present in v2 inventory.
+    seed(&conn, id, "p1", directory, "fixture v1", 1, None);
+    let expected_title = if v2 {
+        conn.execute_batch(include_str!("fixtures/opencode-schema-v2-session.sql"))
+            .unwrap();
+        seed_v2(&conn, id, "p1", directory, Some("fixture v2"), 2, None);
+        conn.execute(
+            "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) \
+             VALUES ('msg_fixture_v2', ?1, 'user', 1, 1, 1, ?2)",
+            rusqlite::params![id, serde_json::json!({"text": prompt}).to_string()],
+        )
+        .unwrap();
+        "fixture v2"
+    } else {
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, time_updated, data) \
+             VALUES ('msg_fixture_v1', ?1, 1, 1, ?2)",
+            rusqlite::params![id, serde_json::json!({"role": "user"}).to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) \
+             VALUES ('prt_fixture_v1', 'msg_fixture_v1', ?1, 1, 1, ?2)",
+            rusqlite::params![
+                id,
+                serde_json::json!({"type": "text", "text": prompt}).to_string()
+            ],
+        )
+        .unwrap();
+        "fixture v1"
+    };
+    let root = Root::open_sqlite(&fixture.root, "opencode.db").unwrap();
+    let project = [fixture.project_ref()];
+    let catalog = Catalog {
+        cli: CliKind::Opencode,
+        root: &root,
+        projects: &project,
+        user_config: None,
+        check: &|| Ok(()),
+    };
+    let history = read(
+        &catalog,
+        &Options {
+            kind: ResourceKind::History,
+            query: None,
+            session_id: None,
+        },
+        &mut Budget::new(Default::default()),
+    )
+    .expect("the scoped history inventory must contain the registered session");
+    let [ResourceItem::Session {
+        native_session_id,
+        project_id,
+        title,
+        ..
+    }] = history.as_slice()
+    else {
+        panic!("expected exactly one registered synthetic session")
+    };
+    assert_eq!(native_session_id, id);
+    assert_eq!(project_id.as_deref(), Some("proj-1"));
+    assert_eq!(title, expected_title);
+    let messages = read(
+        &catalog,
+        &Options {
+            kind: ResourceKind::Messages,
+            query: None,
+            session_id: Some(id),
+        },
+        &mut Budget::new(Default::default()),
+    );
+    // Workbench currently delegates to the generic catalogue reader, which
+    // supports inventory only. A separately authorized transcript reader must
+    // not broaden this generic projection as a side effect.
+    assert!(matches!(messages, Err("SOURCE_UNSUPPORTED")));
+}
+
+#[test]
+fn opencode_registered_v1_transcript_generic_read_is_unsupported() {
+    assert_registered_opencode_inventory_keeps_generic_messages_unsupported(false);
+}
+
+#[test]
+fn opencode_registered_v2_transcript_generic_read_is_unsupported() {
+    assert_registered_opencode_inventory_keeps_generic_messages_unsupported(true);
+}

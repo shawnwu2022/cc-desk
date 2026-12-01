@@ -49,6 +49,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Terminal viewport JVM test compile failed' }
 & "$Jdk/bin/java.exe" -cp "$out/unit" cn.ccdesk.android.TerminalViewportStateTest
 if ($LASTEXITCODE -ne 0) { throw 'Terminal viewport JVM test failed' }
 
+& "$Jdk/bin/javac.exe" -encoding UTF-8 -d "$out/unit" "$root/src/cn/ccdesk/android/TerminalDraft.java" "$root/tests/cn/ccdesk/android/TerminalDraftTest.java"
+if ($LASTEXITCODE -ne 0) { throw 'Terminal draft JVM test compile failed' }
+& "$Jdk/bin/java.exe" -cp "$out/unit" cn.ccdesk.android.TerminalDraftTest
+if ($LASTEXITCODE -ne 0) { throw 'Terminal draft JVM test failed' }
+
 & "$Jdk/bin/javac.exe" -encoding UTF-8 -d "$out/unit" "$root/src/cn/ccdesk/android/SessionTitleFilter.java" "$root/tests/cn/ccdesk/android/SessionTitleFilterTest.java"
 if ($LASTEXITCODE -ne 0) { throw 'Session title filter JVM test compile failed' }
 & "$Jdk/bin/java.exe" -cp "$out/unit" cn.ccdesk.android.SessionTitleFilterTest
@@ -105,4 +110,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Terminal view mode JVM test failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Workbench pull gesture JVM test compile failed' }
 & "$Jdk/bin/java.exe" -classpath "$out/unit" cn.ccdesk.android.WorkbenchPullGestureTest
 if ($LASTEXITCODE -ne 0) { throw 'Workbench pull gesture JVM test failed' }
+& "$Jdk/bin/javac.exe" -encoding UTF-8 -classpath "$out/unit" -d "$out/unit" "$root/src/cn/ccdesk/android/WorkbenchFlatCatalogue.java" "$root/tests/cn/ccdesk/android/WorkbenchFlatCatalogueTest.java"
+if ($LASTEXITCODE -ne 0) { throw 'Workbench flat catalogue JVM test compile failed' }
+& "$Jdk/bin/java.exe" -classpath "$out/unit" cn.ccdesk.android.WorkbenchFlatCatalogueTest
+if ($LASTEXITCODE -ne 0) { throw 'Workbench flat catalogue JVM test failed' }
 Write-Output 'Android API 35 and JVM checks passed'

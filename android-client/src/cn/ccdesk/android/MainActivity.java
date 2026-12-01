@@ -540,6 +540,8 @@ public final class MainActivity extends Activity {
         private final android.view.View toolbarDivider;
         private final android.view.View lifecycleDivider;
         private final LinearLayout results;
+        private final WorkbenchFlatCatalogue<DesktopBackend.Desktop, NativeDesktopBackend.CatalogueRow>
+            flatCatalogue = new WorkbenchFlatCatalogue<>();
 
         SessionBrowser(List<DesktopBackend.Desktop> rows, WorkbenchScope renderedScope, SessionBrowser restore) {
             this.rows = rows;
@@ -687,6 +689,7 @@ public final class MainActivity extends Activity {
             } catch (IOException denied) {
                 rows = java.util.Collections.emptyList();
                 renderedScope = null;
+                flatCatalogue.clear();
                 setToolbarVisible(false);
                 results.removeAllViews();
                 LinearLayout card = home.card(results);
@@ -744,8 +747,9 @@ public final class MainActivity extends Activity {
             RemoteHomeView page = home;
             int savedScroll = page.scroll.getScrollY();
             setToolbarVisible(!rows.isEmpty());
-            results.removeAllViews();
             if (rows.isEmpty()) {
+                flatCatalogue.clear();
+                results.removeAllViews();
                 LinearLayout card = home.card(results);
                 home.title(card, "还没有可查看的会话", 20, true);
                 home.body(card, "先配对电脑，再按电脑上的共享授权查看会话。", 15);
@@ -759,11 +763,14 @@ public final class MainActivity extends Activity {
             boolean hasText = search.length() > 0;
             clear.setVisibility(hasText ? android.view.View.VISIBLE : android.view.View.GONE);
             String query = SessionTitleFilter.normalize(search.getText());
+            List<WorkbenchFlatCatalogue.Source<DesktopBackend.Desktop, NativeDesktopBackend.CatalogueRow>> sources =
+                chosen == null ? flatCatalogueSources() : null;
+            if (flatCatalogue.alreadyPainted(sources, query, filter)) return;
+            flatCatalogue.clear();
+            results.removeAllViews();
             SessionSearchCoverage coverage = new SessionSearchCoverage();
-            boolean flat = chosen == null && backend != null && rows.stream().allMatch(desktop ->
-                canUseDesktop(desktop) && backend.state(desktop) == DesktopBackend.State.CATALOGUE_READY
-                    && !backend.archiveCatalogue(desktop));
-            boolean matched = flat && renderGlobalCatalogue(query, coverage);
+            boolean flat = sources != null;
+            boolean matched = flat && renderGlobalCatalogue(sources, query, coverage);
             for (DesktopBackend.Desktop row : flat ? java.util.Collections.<DesktopBackend.Desktop>emptyList() : rows) {
                 if (selected != null && !selected.equals(row.localId)) continue;
                 String name = displayName(rows, row);
@@ -784,6 +791,7 @@ public final class MainActivity extends Activity {
                 home.body(card, "只搜索此范围内的电脑名称和当前可见的会话标题。", 15);
                 home.action(card, "清除搜索", false, () -> search.setText(""));
             }
+            if (flat && projectionForeground) flatCatalogue.remember(sources, query, filter);
             if (preserveScroll && savedScroll > 0) {
                 page.scroll.post(() -> {
                     if (home == page && sessionBrowser == this && query.equals(SessionTitleFilter.normalize(search.getText())))
@@ -791,31 +799,31 @@ public final class MainActivity extends Activity {
                 });
             }
         }
-        private boolean renderGlobalCatalogue(String query, SessionSearchCoverage coverage) {
-            List<UnifiedCatalogueRow> combined = new java.util.ArrayList<>();
+        private List<WorkbenchFlatCatalogue.Source<DesktopBackend.Desktop, NativeDesktopBackend.CatalogueRow>>
+                flatCatalogueSources() {
+            List<WorkbenchFlatCatalogue.Source<DesktopBackend.Desktop, NativeDesktopBackend.CatalogueRow>> sources =
+                new java.util.ArrayList<>(rows.size());
             for (DesktopBackend.Desktop desktop : rows) {
-                coverage.add(SessionSearchCoverage.Device.LOADED);
-                String name = displayName(rows, desktop);
-                boolean nameMatches = SessionTitleFilter.matches(query, name, null);
-                for (NativeDesktopBackend.CatalogueRow row : backend.catalogueRows(desktop))
-                    if (filter.includes(row.lifecycle) && (nameMatches || SessionTitleFilter.matches(query, null, row.title)))
-                        combined.add(new UnifiedCatalogueRow(desktop, row, name));
+                if (!canUseDesktop(desktop) || backend.state(desktop) != DesktopBackend.State.CATALOGUE_READY
+                    || backend.archiveCatalogue(desktop)) return null;
+                List<NativeDesktopBackend.CatalogueRow> published = backend.catalogueRows(desktop);
+                if (!canUseDesktop(desktop) || backend.state(desktop) != DesktopBackend.State.CATALOGUE_READY
+                    || backend.archiveCatalogue(desktop) || backend.catalogueRows(desktop) != published) return null;
+                sources.add(new WorkbenchFlatCatalogue.Source<>(desktop.localId, desktop.hostId, desktop.relay,
+                    desktop, displayName(rows, desktop), published));
             }
-            combined.sort((a, b) -> Long.compare(b.row.activityMs, a.row.activityMs));
-            for (UnifiedCatalogueRow item : combined)
-                renderCatalogueEntry(results, item.desktop, item.name, item.row, false);
-            if (combined.isEmpty() && query.isEmpty())
-                home.body(results, "没有符合当前筛选的会话。", 13);
-            return !combined.isEmpty();
+            return sources;
         }
-    }
 
-    private static final class UnifiedCatalogueRow {
-        final DesktopBackend.Desktop desktop;
-        final NativeDesktopBackend.CatalogueRow row;
-        final String name;
-        UnifiedCatalogueRow(DesktopBackend.Desktop desktop, NativeDesktopBackend.CatalogueRow row, String name) {
-            this.desktop = desktop; this.row = row; this.name = name;
+        private boolean renderGlobalCatalogue(
+                List<WorkbenchFlatCatalogue.Source<DesktopBackend.Desktop, NativeDesktopBackend.CatalogueRow>> sources,
+                String query, SessionSearchCoverage coverage) {
+            for (int i = 0; i < sources.size(); i++) coverage.add(SessionSearchCoverage.Device.LOADED);
+            int matched = WorkbenchFlatCatalogue.paint(sources, query, row -> filter.includes(row.lifecycle),
+                row -> row.title, row -> row.activityMs,
+                (source, row) -> renderCatalogueEntry(results, source.desktop, source.name, row, false));
+            if (matched == 0 && query.isEmpty()) home.body(results, "没有符合当前筛选的会话。", 13);
+            return matched != 0;
         }
     }
 
@@ -1476,6 +1484,7 @@ public final class MainActivity extends Activity {
         projectionForeground = false;
         projectForegroundReady = false;
         projectForegroundEpoch++;
+        if (sessionBrowser != null) sessionBrowser.flatCatalogue.clear();
         closeTranscript();
         if (backend != null) backend.projectForeground(false);
         sessionRetryHandler.removeCallbacks(retryOrdinarySessions);
