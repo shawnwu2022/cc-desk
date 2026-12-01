@@ -136,7 +136,17 @@ try {
   assert(accepted && other && accepted.id !== other.id)
   assert.equal((await request(endpoint(a) + '/' + accepted.id)).status, 200)
   assert.equal((await request(endpoint(b) + '/' + accepted.id)).status, 404, 'request must belong to the exact session')
+  const nativeRead = session => JSON.parse(execFileSync(exe, ['api', '--server', origin, 'GET', endpoint(session)], {
+    cwd: root, env, timeout: 6000, windowsHide: true, encoding: 'utf8',
+  })).data
+  assert.deepEqual(new Set(nativeRead(a).map(row => row.id)), new Set([accepted.id, other.id]),
+    'the disconnected native client reconciles outstanding decisions from the exact session')
+  assert.equal((await decide(b, accepted.id, 'once')).status, 404,
+    'the original request cannot be approved through another session')
+  assert.equal((await expectCount(a, 2)).length, 2, 'wrong-session reply must leave the exact session unchanged')
   assert.equal((await decide(a, accepted.id, 'once')).status, 204)
+  assert.equal((await decide(a, accepted.id, 'once')).status, 404, 'a settled decision cannot be replayed')
+  assert.deepEqual(nativeRead(a).map(row => row.id), [other.id], 'native client re-read drops the settled request only')
   const creation = await one
   assert.equal(creation?.body?.data?.effect, 'ask', 'creation describes the initial rule, not the later decision')
   assert.equal(creation?.body?.data?.id, accepted.id)
@@ -156,7 +166,8 @@ try {
   assert.equal((await decide(b, pb[0].id, 'reject')).status, 204)
   await expectCount(b, 0)
   await Promise.all(outstanding)
-  console.log(JSON.stringify({ version, nativeClientSameServer: true, exactSessionBinding: true, onceDoesNotPersist: true,
+  console.log(JSON.stringify({ version, nativeClientSameServer: true, exactSessionBinding: true, noDecisionReplay: true,
+    nativeRefreshDropsSettledOnly: true, onceDoesNotPersist: true,
     rejectCancelsSameMessageBatch: true, unrelatedMessagesUnaffected: true, otherSessionUnaffected: true }))
 } finally {
   if (exit === processExit) server.kill()
