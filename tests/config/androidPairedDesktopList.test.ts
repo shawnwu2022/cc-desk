@@ -16,8 +16,8 @@ describe('Android paired desktop list wiring', () => {
     expect(activity).toContain('return backend != null && backend.verified(desktop);')
   })
   it('AndroidHome_SeparatesDevicePairingFromSessionActions_003', () => {
-    expect(home).toContain('tab(nav, "设备", !sessions, devices);')
-    expect(home).toContain('tab(nav, "会话", sessions, openSessions);')
+    expect(home).toContain('tab(nav, "设备", MobileLineIcon.Mark.DEVICE, !sessions && !settings && !projects, devices);')
+    expect(home).toContain('tab(nav, "工作台", MobileLineIcon.Mark.WORKBENCH, sessions, openSessions);')
     expect(activity).toContain('if (showingSessions) renderSessions(rows);')
     expect(activity).toContain('else renderDevices(rows);')
     expect(activity).toMatch(/"去配对电脑", true, \(\) -> navigateHome\(false\)/)
@@ -29,14 +29,20 @@ describe('Android paired desktop list wiring', () => {
     expect(activity).toMatch(/onStart\(\) \{[^}]*loadInitialOrdinarySessions\(\)/)
     expect(activity).toMatch(/private void updateConnectionViews\(\) \{\s+loadInitialOrdinarySessions\(\)/)
     expect(activity).toMatch(/finishEnrollment\(epoch, PairingNotice.SAVED\);\s+loadInitialOrdinarySessions\(\)/)
-    expect(activity).toContain('canUseDesktop(row) && backend.state(row) == DesktopBackend.State.DISCONNECTED')
-    expect(activity).toContain('initialSessionLoads.add(row.localId)) refreshDesktop(row);')
+    const initial = activity.slice(activity.indexOf('private void loadInitialOrdinarySessions('),
+      activity.indexOf('private void retryOrdinarySessionsWhileForeground('))
+    expect(initial).toContain('if (!active || !projectionForeground || backend == null || controlPanel != null) return;')
+    expect(initial).toMatch(/canUseDesktop\(row\) && canAutomaticallyReadCatalogue\(row\)\s+&& backend\.state\(row\) == DesktopBackend\.State\.DISCONNECTED\s+&& initialSessionLoads\.add\(row\.localId\)\) refreshDesktop\(row\);/)
+    expect(initial).not.toMatch(/loadArchived|loadManagement|requestControl/)
   })
   it('AndroidDesktopList_RetriesUnavailableOrdinaryCatalogueOnlyWhileForeground_005', () => {
     expect(activity).toContain('ORDINARY_RETRY_MS = 5 * 60_000L')
     expect(activity).toContain('sessionRetryHandler.postDelayed(retryOrdinarySessions, ORDINARY_RETRY_MS)')
     expect(activity).toMatch(/onStop\(\) \{[^}]*sessionRetryHandler.removeCallbacks\(retryOrdinarySessions\)/)
-    expect(activity).toContain('if (!canUseDesktop(row) || !initialSessionLoads.contains(row.localId)) continue;')
+    const periodic = activity.slice(activity.indexOf('private void retryOrdinarySessionsWhileForeground('),
+      activity.indexOf('private void schedulePreparingCatalogueRetry('))
+    expect(periodic).toContain('if (!active || !projectionForeground) return;')
+    expect(periodic).toMatch(/if \(!canUseDesktop\(row\) \|\| !canAutomaticallyReadCatalogue\(row\)\s+\|\| !initialSessionLoads\.contains\(row\.localId\)\) continue;/)
     expect(activity).toMatch(/state == DesktopBackend.State.DISCONNECTED\s*\|\| state == DesktopBackend.State.UNAVAILABLE\) refreshDesktop\(row\)/)
   })
   it('AndroidDesktopList_RestoringIsNotFirstUse_006', () => {
@@ -61,7 +67,7 @@ it('AndroidDesktopList_RetriesPreparingOnAForegroundOnlyBoundedReadPath', () => 
   expect(activity).toMatch(/onStop\(\) \{[^}]*removeCallbacks\(retryPreparingCatalogues\)/)
   const retry = activity.slice(activity.indexOf('private void retryPreparingCataloguesWhileForeground('), activity.indexOf('private void refreshDesktop('))
   expect(retry).toContain('if (!active || !projectionForeground || backend == null || controlPanel != null) return;')
-  expect(retry).toContain('DesktopBackend.State.CATALOGUE_PREPARING')
+  expect(retry).toMatch(/if \(!canUseDesktop\(row\) \|\| !canAutomaticallyReadCatalogue\(row\)\s+\|\| backend\.state\(row\) != DesktopBackend\.State\.CATALOGUE_PREPARING\) continue;/)
   expect(retry).toContain('MAX_PREPARING_RETRIES')
   expect(retry).toContain('refreshDesktop(row);')
   expect(retry).not.toMatch(/loadArchived|loadManagement|requestControl/)
