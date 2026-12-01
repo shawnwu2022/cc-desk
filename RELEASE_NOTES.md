@@ -4,6 +4,15 @@
 
 <!-- Generated from docs/release-notes.json by node scripts/release-notes.js docs. -->
 
+## [0.28.0-rc.24]
+
+Desktop settings fixes
+
+- Remote Connections now shows loading or an error instead of a blank or endlessly loading panel.
+- Copying a visible diagnostics preview no longer discards the report being refreshed.
+- Shortcut search explains when nothing matches and returns keyboard focus after clearing.
+- Test channel only. No native clipboard, physical handset or production relay acceptance.
+
 ## [0.28.0-rc.23]
 
 Search and desktop interaction fixes
