@@ -12,6 +12,8 @@ body { overflow: auto; background: var(--bg-primary); color: var(--text-primary)
 #browser-remote .remote-panel p { line-height: 1.55; overflow-wrap: anywhere; }
 #browser-remote .remote-output { max-height: min(50vh, 55dvh); min-width: 0; border-radius: 12px; }
 #browser-remote textarea { box-sizing: border-box; width: 100%; font-size: 16px; }
+.browser-terminal-help { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-block-start: 16px; }
+.browser-terminal-help p { margin: 0; color: var(--text-secondary); font-size: .875rem; line-height: 1.5; }
 .browser-registration-shell { max-width: 560px; }
 .browser-registration-card {
   display: grid; gap: 16px; padding: clamp(16px, 5vw, 28px);
@@ -35,7 +37,7 @@ body { overflow: auto; background: var(--bg-primary); color: var(--text-primary)
 .browser-registration-actions .browser-primary { background: #1e3a5f; border-color: #1e3a5f; color: #fff; }
 .browser-registration-actions button:disabled { cursor: default; opacity: .55; }
 .browser-terminal-link { text-decoration: underline; }
-#browser-remote button:focus-visible, .browser-registration-shell :is(button, a):focus-visible,
+#browser-remote :is(button, a):focus-visible, .browser-registration-shell :is(button, a):focus-visible,
 .browser-grant-dialog button:focus-visible { outline: 2px solid var(--text-primary, #1a1816); outline-offset: 3px; }
 .browser-grant-dialog { box-sizing: border-box; width: min(720px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 20px; border: 1px solid var(--border-color, #777); border-radius: 12px; background: var(--bg-primary, #fff); color: var(--text-primary, #111); overflow: auto; overflow-wrap: anywhere; }
 .browser-grant-dialog::backdrop { background: rgb(0 0 0 / 55%); }
