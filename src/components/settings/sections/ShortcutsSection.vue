@@ -51,7 +51,7 @@ function propose(action: AppShortcutAction, binding: string) {
   else void save({ ...app.shortcutBindings, [action]: binding })
 }
 function capture(event: KeyboardEvent) {
-  if (event.key === 'Escape' || event.key === 'Tab' || (!event.ctrlKey && !event.metaKey && !event.altKey && ['Enter', ' '].includes(event.key) && event.target instanceof HTMLElement && event.target.closest('button'))) return
+  if (event.isComposing || event.keyCode === 229 || event.key === 'Escape' || event.key === 'Tab' || (!event.ctrlKey && !event.metaKey && !event.altKey && ['Enter', ' '].includes(event.key) && event.target instanceof HTMLElement && event.target.closest('button'))) return
   event.preventDefault(); event.stopPropagation()
   if (!capturing.value || busy.value) return
   const binding = captureShortcut(event)

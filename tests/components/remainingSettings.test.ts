@@ -242,6 +242,20 @@ describe('Remaining settings sections', () => {
     expect(wrapper.findAll('[data-shortcut-row]')).toHaveLength(total)
     expect(wrapper.find('[data-shortcut-no-results]').exists()).toBe(false)
   })
+  it.each([{ isComposing: true }, { keyCode: 229 }])('leaves IME keys alone during shortcut capture (%o)', async ime => {
+    const wrapper = render(ShortcutsSection); await flushPromises()
+    await wrapper.get('[data-shortcut-edit="new-session"]').trigger('click')
+    const dialog = document.querySelector<HTMLElement>('[data-shortcut-capture]')!
+    const event = new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, bubbles: true, cancelable: true, ...ime })
+    dialog.dispatchEvent(event); await flushPromises()
+    expect(useAppStore().shortcutBindings['new-session']).toBe('Mod+KeyN')
+    expect(event.defaultPrevented).toBe(false)
+    expect(document.querySelector('[data-shortcut-capture]')).toBe(dialog)
+    const actual = new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, bubbles: true, cancelable: true })
+    dialog.dispatchEvent(actual); await flushPromises()
+    expect(actual.defaultPrevented).toBe(true)
+    expect(useAppStore().shortcutBindings['new-session']).toBe('Mod+KeyK')
+  })
   it('Settings_ShortcutCaptureConflict_001', async () => {
     const wrapper = render(ShortcutsSection); await flushPromises()
     await wrapper.get('[data-shortcut-edit="new-session"]').trigger('click')
