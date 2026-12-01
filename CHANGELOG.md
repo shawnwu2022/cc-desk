@@ -12,6 +12,10 @@
 - Avoid replacing an active notification when an inactive one can be evicted.
 - Clarify the Chinese partial project-loading notice.
 
+### Improved
+
+- Classify open terminal tabs once per desktop launch-availability projection.
+
 ### Validation scope
 
 - Desktop component and isolated regression tests do not establish physical handset, production relay or native historical installation acceptance.
