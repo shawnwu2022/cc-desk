@@ -94,7 +94,14 @@ function confirmDiscoveredProgram(confirmation: ConfirmedLaunchProgram) {
 }
 const sessionSidebar = ref<InstanceType<typeof SidebarPanel> | null>(null)
 const terminalHost = ref<UnifiedTerminalHostPort | null>(null)
-const runtime = useUnifiedWorkspaceRuntime(terminalHost)
+const selectedProject = ref<UnifiedProjectIdentity | null>(null)
+const project = computed<UnifiedProjectIdentity | null>(() => {
+  const session = sessions.activeSession
+  if (session) return { projectKey: session.projectKey, projectPath: session.projectPath }
+  const selected = selectedProject.value ?? management.visibleGroups[0]
+  return selected ? { projectKey: selected.projectKey, projectPath: selected.projectPath } : null
+})
+const runtime = useUnifiedWorkspaceRuntime(terminalHost, true, () => project.value)
 useBackgroundUpdateCheck()
 if (typeof runtime.historyWarningVisible === 'function') provide(SESSION_HISTORY_WARNING_VISIBLE, runtime.historyWarningVisible)
 const sourceNoticeArea = ref<HTMLElement | null>(null)
@@ -127,13 +134,6 @@ const settingsLoaded = ref(false)
 const startupNavigation = shell.navigationSequence
 let startupApplied = false
 let navigationVersion = 0
-const selectedProject = ref<UnifiedProjectIdentity | null>(null)
-const project = computed<UnifiedProjectIdentity | null>(() => {
-  const session = sessions.activeSession
-  if (session) return { projectKey: session.projectKey, projectPath: session.projectPath }
-  const selected = selectedProject.value ?? management.visibleGroups[0]
-  return selected ? { projectKey: selected.projectKey, projectPath: selected.projectPath } : null
-})
 // 仅需「选中项目是否仍可见」：浅层 [projectKey, hidden] 快照做比较源，
 // 避免 deep 遍历整棵 groups 树（每个会话对象）只为一个可见性判断
 watch(() => management.groups.map(group => [group.projectKey, group.hidden] as const), () => {

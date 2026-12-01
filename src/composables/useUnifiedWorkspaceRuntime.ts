@@ -26,7 +26,7 @@ import { activityDiagnostics } from '@/utils/activityDiagnostics'
 import { normalizePath, sameProjectPath } from '@/utils/path'
 import { createWorkspaceSourceWarnings, workspaceWarningKey, type WorkspaceHistoryIssue, type WorkspaceSourceConfiguration, type WorkspaceSourceWarning, type WorkspaceWarningSource } from '@/utils/workspaceSourceWarnings'
 import type { OpenTerminalSession, UnifiedTerminalHostPort } from '@/terminal/unifiedTerminalHost'
-import type { UnifiedCliKind, UnifiedSession } from '@/types/unifiedSession'
+import type { UnifiedCliKind, UnifiedProjectIdentity, UnifiedSession } from '@/types/unifiedSession'
 
 /** 历史读取失败的警告源按发起读取的 CLI 归属，不能把非 Claude 失败一律归给 Codex。
  * 用 Record 而非链式三元：新增 CLI 时由编译器强制补映射，避免静默落入他人来源。 */
@@ -40,7 +40,8 @@ export const historyWarningSource = (cli: UnifiedCliKind): WorkspaceWarningSourc
 
 /** Normal App composition root. Read-only bootstrap is independent per source;
  * only explicitly admitted operations can enter the existing runtime owners. */
-export function useUnifiedWorkspaceRuntime(host: Ref<UnifiedTerminalHostPort | null>, enabled = true) {
+export function useUnifiedWorkspaceRuntime(host: Ref<UnifiedTerminalHostPort | null>, enabled = true,
+  workspaceProject?: () => UnifiedProjectIdentity | null) {
   const app = useAppStore()
   const legacy = useSessionStore()
   const native = useNativeTabsStore()
@@ -314,11 +315,16 @@ export function useUnifiedWorkspaceRuntime(host: Ref<UnifiedTerminalHostPort | n
     && !profiles.profiles.length && !workspace.projects.length && !projects.pinnedProjects.length)
   let retryRequest: { request: WorkspaceRequest; owns: () => boolean; resumeTarget?: UnifiedSession } | null = null
   let retryResumeTarget: { sequence: number; target: UnifiedSession } | null = null
+  const cliAvailability = computed(() => workspaceProject ? draft.availabilityFor(workspaceProject() ?? undefined) : draft.cliAvailability)
   const cliProblems = computed(() => (['claude', 'codex', 'opencode', 'antigravity'] as const).flatMap(cli => {
-    const latest = [...native.tabs.values()].reverse().filter(tab => tab.cli === cli).sort((a, b) => b.lastActivityAt - a.lastActivityAt)[0]
+    const identity = workspaceProject?.()
+    const profile = identity ? draft.preferred(identity, cli) : null
+    const latest = [...native.tabs.values()].reverse()
+      .filter(tab => tab.cli === cli && (!identity || (tab.profileId === profile?.id && tab.profileRevision === profile?.revision)))
+      .sort((a, b) => b.lastActivityAt - a.lastActivityAt)[0]
     const failed = latest?.status === 'failed' ? latest : null
     const code = latest?.status === 'running' ? null : failed?.errorCode === 'AUTH_REQUIRED' ? 'AUTH_REQUIRED'
-      : draft.cliAvailability[cli] === 'unavailable' || ['CLI_NOT_FOUND', 'PROGRAM_UNAVAILABLE'].includes(failed?.errorCode ?? '') ? 'CLI_NOT_FOUND' : null
+      : cliAvailability.value[cli] === 'unavailable' || ['CLI_NOT_FOUND', 'PROGRAM_UNAVAILABLE'].includes(failed?.errorCode ?? '') ? 'CLI_NOT_FOUND' : null
     return code ? [{ cli, messageKey: mapSafeUserError(code, 'launch').messageKey }] : []
   }))
   function retryAction() {
@@ -334,7 +340,6 @@ export function useUnifiedWorkspaceRuntime(host: Ref<UnifiedTerminalHostPort | n
   let refreshOwner = 0
   let claimedSequence = -1
 
-  const cliAvailability = computed(() => draft.cliAvailability)
   const awaitingSuccess = new Map<string, { attempt: ReturnType<typeof captureNativeAttempt>; projectPath: string; cli: UnifiedCliKind; profileId: string; profileRevision: string }>()
   watch(() => [...native.tabs.values()].map(tab => ({ ...tab })), rows => {
     for (const [id, frozen] of awaitingSuccess) {

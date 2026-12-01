@@ -114,7 +114,7 @@ function workspaceFixture() {
       case 'cli_list_projects': return { revision: '1', projects: clone(fixture.registered) }
       case 'cli_get_availability': {
         const config = fixture.profiles.find(row => row.id === args.request.profileId)!
-        const unavailable = fixture.unavailable.has(config.cli)
+        const unavailable = (fixture.unavailable.has(config.cli) || fixture.unavailable.has(config.id))
         return { profileId: config.id, profileRevision: config.revision, cli: config.cli,
           state: unavailable ? 'unavailable' : 'available-unverified', hostStatus: unavailable ? 'unavailable' : 'available', certified: false,
           ...(unavailable ? { issue: { code: 'PROGRAM_UNAVAILABLE', retryable: true } } : {}) }
@@ -133,9 +133,9 @@ function workspaceFixture() {
   Object.defineProperty(window, '__CC_DESK_DOCUMENT__', { configurable: true, value: { instanceId: 'fixture-instance', invoke: bridge } })
   const host = { startLegacy: vi.fn(), stopLegacy: vi.fn(), restartLegacy: vi.fn(), renameLegacy: vi.fn(),
     stopNative: vi.fn().mockResolvedValue(undefined), recoverNative: vi.fn().mockResolvedValue(undefined), renameNative: vi.fn().mockResolvedValue(undefined), focus: vi.fn() } satisfies UnifiedTerminalHostPort
-  function mountRuntime() {
+  function mountRuntime(workspaceProject?: () => { projectKey: string; projectPath: string } | null) {
     let runtime!: ReturnType<typeof useUnifiedWorkspaceRuntime>
-    const wrapper = mount(defineComponent({ setup() { runtime = useUnifiedWorkspaceRuntime(ref(host)); return () => null } }))
+    const wrapper = mount(defineComponent({ setup() { runtime = useUnifiedWorkspaceRuntime(ref(host), true, workspaceProject); return () => null } }))
     fixture.wrappers.push(wrapper)
     return { runtime, wrapper }
   }
@@ -318,6 +318,23 @@ describe('Adversarial unified ownership and persistence', () => {
     expect(useNativeTabsStore().tab(row.adapterSessionId)?.cli).toBe(other)
     expect(runtime.cliProblems.value.map(value => value.cli)).toEqual([absent])
     expect(f.host.startLegacy).not.toHaveBeenCalled()
+  })
+
+  it('does not report the broken default configuration in a workspace using a different profile', async () => {
+    f.profiles = [profile('codex', 'broken'), profile('codex', 'ready')]
+    f.unavailable.add('broken')
+    f.state.launchPreferences = { '/repo': { lastCli: 'codex', codexLaunchConfigId: 'ready' } }
+    const shown = ref({ projectKey: '/repo', projectPath: '/repo' })
+    const { runtime } = f.mountRuntime(() => shown.value)
+    await vi.waitFor(() => expect(runtime.ready.value).toBe(true))
+    const draft = useNewSessionDraftStore()
+    expect(draft.availabilityFor().codex).toBe('unavailable')
+    expect(draft.preferred(shown.value, 'codex')?.id).toBe('ready')
+    expect(runtime.cliAvailability.value.codex).toBe('unknown')
+    expect(runtime.cliProblems.value.map(problem => problem.cli)).not.toContain('codex')
+    shown.value = { projectKey: '/other', projectPath: '/other' }
+    expect(runtime.cliAvailability.value.codex).toBe('unavailable')
+    expect(runtime.cliProblems.value.map(problem => problem.cli)).toContain('codex')
   })
 
   it.each(['success', 'failure'] as const)('Adversarial_StaleResources_%s_007', async result => {
