@@ -88,6 +88,13 @@ try {
   }
   const a = await create(), b = await create()
   assert.notEqual(a, b)
+  const listed = execFileSync(exe, ['session', 'list', '--server', origin, '--format', 'json'], {
+    cwd: root, env, timeout: 6000, windowsHide: true, encoding: 'utf8',
+  })
+  const sessions = JSON.parse(listed)
+  assert(Array.isArray(sessions))
+  const ids = new Set(sessions.map(row => row.id))
+  assert.deepEqual(ids, new Set([a, b]), 'native client sees exactly the two fixtures on its explicitly selected server')
   const endpoint = session => '/api/session/' + session + '/permission'
   const outstanding = []
   function ask(session, resource, messageID = 'msg_fixture_batch') {
@@ -149,7 +156,7 @@ try {
   assert.equal((await decide(b, pb[0].id, 'reject')).status, 204)
   await expectCount(b, 0)
   await Promise.all(outstanding)
-  console.log(JSON.stringify({ version, exactSessionBinding: true, onceDoesNotPersist: true,
+  console.log(JSON.stringify({ version, nativeClientSameServer: true, exactSessionBinding: true, onceDoesNotPersist: true,
     rejectCancelsSameMessageBatch: true, unrelatedMessagesUnaffected: true, otherSessionUnaffected: true }))
 } finally {
   if (exit === processExit) server.kill()
