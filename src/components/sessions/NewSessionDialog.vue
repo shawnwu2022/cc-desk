@@ -87,7 +87,7 @@ function submit() {
       <InlineNotice v-if="error" kind="error" :message="t(error)" />
     </form>
     <template #footer>
-      <AppButton data-create-session type="submit" :form="formId" variant="primary" :disabled="!support.isEnabled(draft.cli)">{{ t(draft.startMode === 'new' ? 'newSessionCreate' : 'newSessionContinueRestore') }}</AppButton>
+      <AppButton data-create-session type="submit" :form="formId" variant="primary" :disabled="!support.isEnabled(draft.cli)">{{ t(draft.startMode === 'new' ? 'newSessionCreate' : draft.startMode === 'continue-recent' ? 'newSessionContinueLatest' : 'newSessionContinueRestore') }}</AppButton>
     </template>
   </AppDialog>
 </template>

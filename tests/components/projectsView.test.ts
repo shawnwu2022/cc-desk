@@ -264,9 +264,18 @@ describe('Unified project management page', () => {
     })
     const wrapper = render(); await flushPromises()
     expect(wrapper.findAll('[data-project-row]')).toHaveLength(0)
-    await wrapper.get('[data-show-hidden]').setValue(true)
+    const projects = wrapper.get('.projects-view')
+    const empty = projects.get('.ui-empty-state')
+    expect(empty.get('h3').text()).toBe('All projects are hidden')
+    expect(empty.get('button').text()).toBe(en.projectShowHidden)
+    await empty.get('button').trigger('click')
+    const filter = wrapper.get<HTMLInputElement>('input[data-show-hidden]').element
+    expect(filter.checked).toBe(true)
+    expect(document.activeElement).toBe(filter)
     expect(wrapper.findAll('[data-project-row]')).toHaveLength(1)
     expect(wrapper.get('.project-name').attributes('disabled')).toBeDefined()
+    await wrapper.get('[data-show-hidden]').setValue(false)
+    expect(wrapper.findAll('[data-project-row]')).toHaveLength(0)
   })
 
   // 固定和重命名通过统一状态写入，树和列表在同一响应之后更新。
@@ -367,6 +376,22 @@ describe('Unified project management page', () => {
     expect(first.attributes('aria-expanded')).toBe('false')
     expect(second.attributes('aria-expanded')).toBe('true')
     expect(document.querySelectorAll('[role="menu"]')).toHaveLength(1)
+  })
+
+  it('keeps the project menu open while scrolling its own options, but closes on outside scroll', async () => {
+    useAppStore().cachedProjects = [{ path: 'C:/work/desk', name: 'Desk' }]
+    const wrapper = render(); await flushPromises()
+    const trigger = wrapper.get('[data-project-overflow]')
+    await trigger.trigger('click'); await flushPromises()
+    const menu = document.querySelector('[role="menu"]')!
+    menu.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+    expect(document.querySelector('[role="menu"]')).toBe(menu)
+    expect(trigger.attributes('aria-expanded')).toBe('true')
+    window.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+    expect(document.querySelector('[role="menu"]')).toBeNull()
+    expect(trigger.attributes('aria-expanded')).toBe('false')
   })
 
   // 行尾菜单脱离滚动列表，不被最后一行或长路径的裁剪边界遮住。

@@ -2,6 +2,32 @@
 
 ## [Unreleased]
 
+## [0.28.0-rc.24] - 2026-12-01
+
+### Fixed
+
+- Show loading and failure states when opening Remote Connections in desktop settings.
+- Allow copying an existing diagnostics preview without losing the incoming report.
+- Explain an empty shortcut search and return keyboard focus after clearing it.
+
+### Validation scope
+
+- Desktop component checks do not prove native clipboard, physical handset or production relay acceptance.
+
+
+## [0.28.0-rc.23] - 2026-12-01
+
+### Fixed
+
+- Ignore leading and trailing Unicode spaces in Android Workbench search.
+- Keep input-method drafts local until the text is committed.
+- Keep empty tooltips out of keyboard and accessibility flows.
+- Explain when all desktop projects are hidden and offer one-click viewing without changing hidden status.
+
+### Validation scope
+
+- Android API/JVM and desktop component checks do not prove physical handset, OS input-method or production relay acceptance.
+
 ## [0.28.0-rc.22] - 2026-12-01
 
 ### Fixed

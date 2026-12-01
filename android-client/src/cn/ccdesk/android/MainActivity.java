@@ -40,6 +40,8 @@ public final class MainActivity extends Activity {
     private DesktopBackend.Desktop projectDesktop;
     private MobileAppearance appearance;
     private boolean projectionForeground;
+    private boolean returnedFromStop;
+    private volatile long catalogueForegroundEpoch;
     private boolean projectForegroundReady;
     private boolean initialProjectRead;
     private long projectForegroundEpoch;
@@ -588,9 +590,8 @@ public final class MainActivity extends Activity {
             content.addView(searchRow);
             lifecycle = home.workbenchToolbar(content, false);
             lifecycleFilters = new Button[WorkbenchFilter.values().length];
-            String[] captions = {"全部", "运行中", "已关闭"};
             for (WorkbenchFilter value : WorkbenchFilter.values()) {
-                lifecycleFilters[value.ordinal()] = home.compactAction(lifecycle, captions[value.ordinal()], false, () -> {
+                lifecycleFilters[value.ordinal()] = home.compactAction(lifecycle, value.label(), false, () -> {
                     filter = value;
                     renderResults(false);
                     home.scroll.scrollTo(0, 0);
@@ -936,11 +937,13 @@ public final class MainActivity extends Activity {
             for (DesktopBackend.Desktop row : store.read()) {
                 if (!canUseDesktop(row)) continue;
                 DesktopBackend.State state = backend.state(row);
+                boolean failedOrdinary = backend.ordinaryCatalogueReadFailed(row);
                 // Preserve the budget across each asynchronous retry's loading transition.
                 if (state == DesktopBackend.State.LOADING_SHARES
-                        || state == DesktopBackend.State.CATALOGUE_PREPARING) inProgress.add(row.localId);
-                if (state == DesktopBackend.State.CATALOGUE_PREPARING && canAutomaticallyReadCatalogue(row)
-                        && preparingRetries.getOrDefault(row.localId, 0) < MAX_PREPARING_RETRIES) pending = true;
+                        || state == DesktopBackend.State.CATALOGUE_PREPARING || failedOrdinary) inProgress.add(row.localId);
+                if (canAutomaticallyReadCatalogue(row) && SharedCatalogueProgress.mayRetryAutomatically(
+                        state == DesktopBackend.State.CATALOGUE_PREPARING, failedOrdinary,
+                        preparingRetries.getOrDefault(row.localId, 0))) pending = true;
             }
             preparingRetries.keySet().retainAll(inProgress);
             if (pending && !sessionRetryHandler.hasCallbacks(retryPreparingCatalogues))
@@ -954,10 +957,11 @@ public final class MainActivity extends Activity {
         if (!active || !projectionForeground || backend == null || controlPanel != null) return;
         try {
             for (DesktopBackend.Desktop row : store.read()) {
-                if (!canUseDesktop(row) || !canAutomaticallyReadCatalogue(row)
-                        || backend.state(row) != DesktopBackend.State.CATALOGUE_PREPARING) continue;
+                if (!canUseDesktop(row) || !canAutomaticallyReadCatalogue(row)) continue;
                 int attempts = preparingRetries.getOrDefault(row.localId, 0);
-                if (attempts >= MAX_PREPARING_RETRIES) continue;
+                if (!SharedCatalogueProgress.mayRetryAutomatically(
+                        backend.state(row) == DesktopBackend.State.CATALOGUE_PREPARING,
+                        backend.ordinaryCatalogueReadFailed(row), attempts)) continue;
                 preparingRetries.put(row.localId, attempts + 1);
                 refreshDesktop(row);
             }
@@ -1056,7 +1060,7 @@ public final class MainActivity extends Activity {
     private void renderCatalogueEntry(LinearLayout target, DesktopBackend.Desktop desktop, String name,
             NativeDesktopBackend.CatalogueRow row, boolean archived) {
         boolean open = "open".equals(row.lifecycle);
-        String state = open ? "运行中" : ("closed".equals(row.lifecycle) ? "已关闭" : "历史");
+        String state = WorkbenchFilter.displayLabel(row.lifecycle);
         home.compactSession(target, row.title, sessionLocation(name, row), row.provider, state, open, row.manageable() || row.readable() ? () -> {
             if (!showingSessions || !projectionForeground || !canUseDesktop(desktop)) return;
             if (!archived && row.manageable()) showCatalogueActions(desktop, name, row);
@@ -1075,7 +1079,7 @@ public final class MainActivity extends Activity {
         List<MobileSessionActions> actions = open
             ? MobileSessionActions.forOpenCatalogue(row.manageable(), row.readable())
             : MobileSessionActions.forClosedCatalogue(row.manageable(), row.readable());
-        home.sessionSheet(row.title, sessionLocation(name, row) + (open ? " · 运行中" : " · 已关闭"), actions, action -> {
+        home.sessionSheet(row.title, sessionLocation(name, row) + " · " + WorkbenchFilter.displayLabel(row.lifecycle), actions, action -> {
                 if (!showingSessions || !projectionForeground || !canUseDesktop(desktop) ||
                     !backend.catalogueRows(desktop).contains(row)) return;
                 switch (action) {
@@ -1267,9 +1271,8 @@ public final class MainActivity extends Activity {
                 break;
             case DISCONNECTED:
             case UNAVAILABLE:
-                int managementResult = backend.managementOutcome(desktop);
-                if (managementResult != 0) home.body(card, managementResult == 1 ? "操作已完成"
-                    : (managementResult == 2 ? "操作未获授权" : "结果尚未确认，请刷新核对，不会自动重试"), 15);
+                String receipt = MobileManagementReceipt.message(backend.managementOutcome(desktop));
+                if (receipt != null) home.body(card, receipt, 15);
                 home.action(card, "管理会话", false, () -> backend.loadManagement(desktop, identities));
                 home.action(card, "管理归档", false, () -> backend.loadArchivedManagement(desktop, identities));
                 home.body(card, "刷新以检查这台电脑可用的会话。", 15);
@@ -1482,6 +1485,24 @@ public final class MainActivity extends Activity {
         render();
     }
 
+    private void refreshOrdinarySessionsOnReturn(boolean returned) {
+        if (!returned || !active || !projectionForeground || !showingSessions
+                || backend == null || controlPanel != null || transcriptDesktop != null) return;
+        long epoch = catalogueForegroundEpoch;
+        try {
+            for (DesktopBackend.Desktop row : store.read()) {
+                if (ForegroundCatalogueRefresh.shouldRefresh(returned, showingSessions, canUseDesktop(row),
+                        selected == null || selected.equals(row.localId),
+                        backend.state(row) == DesktopBackend.State.CATALOGUE_READY && !backend.archiveCatalogue(row),
+                        !backend.readingProjects(row))) {
+                    backend.reloadForegroundCatalogue(row, identities, () -> epoch == catalogueForegroundEpoch);
+                }
+            }
+        } catch (IOException ignored) {
+            // Do not infer connection authorizations from an unreadable device list.
+        }
+    }
+
     @Override protected void onStart() {
         super.onStart();
         projectionForeground = true;
@@ -1497,13 +1518,18 @@ public final class MainActivity extends Activity {
                 }
             });
         }
-        sessionRetryHandler.postDelayed(retryOrdinarySessions, ORDINARY_RETRY_MS);
+        boolean returned = returnedFromStop;
+        returnedFromStop = false;
         loadInitialOrdinarySessions();
+        refreshOrdinarySessionsOnReturn(returned);
+        sessionRetryHandler.postDelayed(retryOrdinarySessions, ORDINARY_RETRY_MS);
         schedulePreparingCatalogueRetry();
     }
 
     @Override protected void onStop() {
         projectionForeground = false;
+        returnedFromStop = true;
+        catalogueForegroundEpoch++;
         projectForegroundReady = false;
         projectForegroundEpoch++;
         closeTranscript();

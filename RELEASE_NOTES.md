@@ -4,6 +4,24 @@
 
 <!-- Generated from docs/release-notes.json by node scripts/release-notes.js docs. -->
 
+## [0.28.0-rc.24]
+
+Desktop settings fixes
+
+- Remote Connections now shows loading or an error instead of a blank or endlessly loading panel.
+- Copying a visible diagnostics preview no longer discards the report being refreshed.
+- Shortcut search explains when nothing matches and returns keyboard focus after clearing.
+- Test channel only. No native clipboard, physical handset or production relay acceptance.
+
+## [0.28.0-rc.23]
+
+Search and desktop interaction fixes
+
+- Android Workbench ignores leading and trailing full-width or nonbreaking spaces in pasted searches. Matching inside words and titles is unchanged.
+- Desktop search and name inputs wait for the input method to commit text. Empty tooltips no longer interfere with Escape or refer to missing descriptions.
+- Projects explains when all entries are hidden and can show them without changing which projects are hidden.
+- Test channel only. No physical handset, OS input-method or production relay acceptance.
+
 ## [0.28.0-rc.22]
 
 Desktop workspace and settings fixes

@@ -251,6 +251,10 @@ it('Antigravity_ContinueWorkspaceUsesOwnedLaunchWithoutRawArgs_002', async () =>
   expect([...select.options].map(option => option.value)).toContain('continue-recent')
   draft.rawEnabled = true; draft.argvText = '--print'
   select.value = 'continue-recent'; select.dispatchEvent(new Event('change')); await flushPromises()
+  expect(document.querySelector('[data-create-session]')?.textContent?.trim()).toBe('Continue latest session')
+  select.value = 'resume-id'; select.dispatchEvent(new Event('change')); await flushPromises()
+  expect(document.querySelector('[data-create-session]')?.textContent?.trim()).toBe('Continue to restore')
+  select.value = 'continue-recent'; select.dispatchEvent(new Event('change')); await flushPromises()
   ;(document.querySelector('[data-create-session]') as HTMLButtonElement).click(); await flushPromises()
   expect(dialog.emitted('restore')).toBeUndefined()
   expect(dialog.emitted('create')?.[0]?.[0]).toMatchObject({ cli: 'antigravity', action: { kind: 'continue-recent' } })

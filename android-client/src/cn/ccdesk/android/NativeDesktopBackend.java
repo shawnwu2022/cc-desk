@@ -241,6 +241,11 @@ final class NativeDesktopBackend implements DesktopBackend {
             ? c.catalogue : Collections.emptyList();
     }
 
+    boolean ordinaryCatalogueReadFailed(Desktop desktop) {
+        Connection c = paired.get(desktop.localId);
+        return c != null && verified(desktop) && c.state == State.UNAVAILABLE && c.ordinaryCatalogueReadFailed;
+    }
+
     boolean archiveCatalogue(Desktop desktop) {
         Connection c = paired.get(desktop.localId);
         return c != null && verified(desktop) && c.state == State.CATALOGUE_READY && c.archiveCatalogue;
@@ -464,6 +469,10 @@ final class NativeDesktopBackend implements DesktopBackend {
 
     void loadShares(Desktop desktop, IdentityProvider keys) { loadShares(desktop, keys, false); }
 
+    void reloadForegroundCatalogue(Desktop desktop, IdentityProvider keys, java.util.function.BooleanSupplier epoch) {
+        loadShares(desktop, keys, false, false, null, null, null, epoch);
+    }
+
     void loadManagement(Desktop desktop, IdentityProvider keys) { loadShares(desktop, keys, false, true, null); }
 
     void manageCatalogueRow(Desktop desktop, IdentityProvider keys, CatalogueRow row) {
@@ -498,10 +507,18 @@ final class NativeDesktopBackend implements DesktopBackend {
 
     private void loadShares(Desktop desktop, IdentityProvider keys, boolean archived, boolean management,
             CatalogueRow picked, MobileSessionActions direct, String title) {
+        loadShares(desktop, keys, archived, management, picked, direct, title, null);
+    }
+
+    private void loadShares(Desktop desktop, IdentityProvider keys, boolean archived, boolean management,
+            CatalogueRow picked, MobileSessionActions direct, String title, java.util.function.BooleanSupplier foreground) {
         Connection c = paired.get(desktop.localId);
         if (closed.get() || c == null || !verified(desktop)) return;
         executor.execute(() -> {
             if (closed.get() || c.share != 0 || c.observer != 0) return;
+            if (foreground != null && (!foreground.getAsBoolean() || paired.get(desktop.localId) != c
+                    || !verified(desktop) || c.state != State.CATALOGUE_READY
+                    || c.archiveCatalogue || c.readingProjects)) return;
             if (picked != null && (c.state != State.CATALOGUE_READY || !c.catalogue.contains(picked))) return;
             c.requestedManagementReference = picked == null ? null : picked.reference;
             c.controlContext = picked == null ? "" : controlContext(picked.project, picked.provider);
@@ -969,7 +986,7 @@ final class NativeDesktopBackend implements DesktopBackend {
                             for (ManagementItem row : rows)
                                 if (java.security.MessageDigest.isEqual(row.reference, expected)) exact.add(row);
                             if (exact.size() != 1) {
-                                c.managementOutcome = 2;
+                                c.managementOutcome = MobileManagementReceipt.SELECTION_CHANGED;
                                 stopObserver(c, State.DISCONNECTED);
                                 return;
                             }
@@ -987,7 +1004,7 @@ final class NativeDesktopBackend implements DesktopBackend {
                         if (direct != null) {
                             if (rows.size() != 1 || rows.get(0).archived
                                 || !java.util.Objects.equals(expectedLifecycle, rows.get(0).lifecycle)) {
-                                c.managementOutcome = 2;
+                                c.managementOutcome = MobileManagementReceipt.SELECTION_CHANGED;
                                 stopObserver(c, State.DISCONNECTED);
                                 return;
                             }
@@ -1384,6 +1401,8 @@ final class NativeDesktopBackend implements DesktopBackend {
     private void stopObserver(Connection c) { stopObserver(c, State.DISCONNECTED); }
 
     private void stopObserver(Connection c, State terminal) {
+        c.ordinaryCatalogueReadFailed = terminal == State.UNAVAILABLE && c.state == State.LOADING_SHARES
+            && !c.archiveCatalogue && !c.management && !c.launching;
         long observer = c.observer;
         long share = c.share;
         NativeKeystoreBridge facade = c.shareFacade;
@@ -1531,6 +1550,7 @@ final class NativeDesktopBackend implements DesktopBackend {
         volatile boolean management;
         volatile boolean launching;
         volatile boolean workbench;
+        volatile boolean ordinaryCatalogueReadFailed;
         volatile List<LaunchChoice> launchChoices = Collections.emptyList();
         volatile int managementOutcome;
         IdentityProvider refreshAfterManagement;

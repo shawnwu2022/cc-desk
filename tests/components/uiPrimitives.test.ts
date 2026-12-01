@@ -202,6 +202,22 @@ describe('UiPrimitives_Interactions', () => {
   })
 
   // 原生 select 保持键盘语义，变更输出实际 option 值。
+  it('keeps composing text local until a user commits it', async () => {
+    const wrapper = mount(AppInput, { attachTo: document.body, props: { modelValue: '' } })
+    mounted.push(wrapper)
+    const field = wrapper.get('input')
+    field.element.focus()
+    await field.trigger('compositionstart')
+    field.element.value = 'xiang'
+    await field.trigger('input')
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    await wrapper.setProps({ invalid: true })
+    expect(field.element.value).toBe('xiang')
+    field.element.value = String.fromCodePoint(0x9879)
+    await field.trigger('compositionend')
+    expect(wrapper.emitted('update:modelValue')).toEqual([[String.fromCodePoint(0x9879)]])
+  })
+
   it('Select_EmitValue_012', async () => {
     const wrapper = mount(AppSelect, { props: { modelValue: 'claude', label: 'CLI', options: [{ value: 'claude', label: 'Claude Code' }, { value: 'codex', label: 'Codex CLI' }] } })
     mounted.push(wrapper)
@@ -374,6 +390,29 @@ describe('UiPrimitives_Interactions', () => {
   })
 
   // Esc 明确关闭后，结束一种交互不会重开；新的 focus/hover 才重开。
+  it('does not reference or intercept Escape for an empty tooltip', async () => {
+    const wrapper = mount(AppTooltip, {
+      attachTo: document.body, props: { text: '' },
+      slots: { default: '<button aria-describedby="existing-help">Edit</button>' },
+    })
+    mounted.push(wrapper)
+    const button = wrapper.get('button')
+    const parentKeydown = vi.fn()
+    wrapper.element.addEventListener('keydown', parentKeydown)
+    ;(button.element as HTMLButtonElement).focus()
+    await nextTick()
+    expect(body.find('[role="tooltip"]').exists()).toBe(false)
+    expect(button.attributes('aria-describedby')).toBe('existing-help')
+    await button.trigger('keydown', { key: 'Escape' })
+    expect(parentKeydown).toHaveBeenCalledTimes(1)
+
+    await wrapper.setProps({ text: 'Real help' })
+    expect(body.get('[role="tooltip"]').text()).toBe('Real help')
+    await button.trigger('keydown', { key: 'Escape' })
+    expect(parentKeydown).toHaveBeenCalledTimes(1)
+    expect(body.find('[role="tooltip"]').exists()).toBe(false)
+  })
+
   it('Tooltip_EscapeFreshInput_027', async () => {
     const wrapper = mount(AppTooltip, { attachTo: document.body, props: { text: 'Copy' }, slots: { default: '<button>Copy</button>' } })
     mounted.push(wrapper)

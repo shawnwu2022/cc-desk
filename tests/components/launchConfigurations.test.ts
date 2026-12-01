@@ -303,3 +303,26 @@ it('Antigravity_SettingsVisibleWithoutImplicitEnableOrLaunch_020', async () => {
   expect(commands.length).toBeGreaterThan(0)
   expect(commands.every(command => ['cli_list_profiles', 'get_app_config', 'cli_patch_profile'].includes(command))).toBe(true)
 })
+
+it('toggles the launch configuration menu with its button and exposes expanded state', async () => {
+  const w = await render()
+  const first = w.get('[data-launch-row="cc"] [data-launch-menu]')
+  const second = w.get('[data-launch-row="cx"] [data-launch-menu]')
+  const press = async (trigger: typeof first) => {
+    await trigger.trigger('pointerdown')
+    await trigger.trigger('click')
+    await flushPromises()
+  }
+  await press(first)
+  expect(document.querySelector('[role="menu"]')).not.toBeNull()
+  await press(first)
+  expect(document.querySelector('[role="menu"]')).toBeNull()
+  expect(first.attributes('aria-haspopup')).toBe('menu')
+  expect(first.attributes('aria-expanded')).toBe('false')
+  await press(first)
+  expect(first.attributes('aria-expanded')).toBe('true')
+  await press(second)
+  expect(document.querySelectorAll('[role="menu"]')).toHaveLength(1)
+  expect(first.attributes('aria-expanded')).toBe('false')
+  expect(second.attributes('aria-expanded')).toBe('true')
+})

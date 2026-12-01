@@ -3,6 +3,7 @@ import { describe, it, expect } from 'vitest'
 
 const activity = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
 const home = readFileSync('android-client/src/cn/ccdesk/android/RemoteHomeView.java', 'utf8')
+const catalogueProgress = readFileSync('android-client/src/cn/ccdesk/android/SharedCatalogueProgress.java', 'utf8')
 const onStart = activity.slice(activity.indexOf('protected void onStart()'), activity.indexOf('protected void onStop()'))
 describe('Android paired desktop list wiring', () => {
   it('AndroidDesktopList_KeepsIndexedRowsWhenLocalVerificationIsPending_001', () => {
@@ -68,8 +69,11 @@ it('AndroidDesktopList_RetriesPreparingOnAForegroundOnlyBoundedReadPath', () => 
   expect(activity).toMatch(/onStop\(\) \{[^}]*removeCallbacks\(retryPreparingCatalogues\)/)
   const retry = activity.slice(activity.indexOf('private void retryPreparingCataloguesWhileForeground('), activity.indexOf('private void refreshDesktop('))
   expect(retry).toContain('if (!active || !projectionForeground || backend == null || controlPanel != null) return;')
-  expect(retry).toMatch(/if \(!canUseDesktop\(row\) \|\| !canAutomaticallyReadCatalogue\(row\)\s+\|\| backend\.state\(row\) != DesktopBackend\.State\.CATALOGUE_PREPARING\) continue;/)
-  expect(retry).toContain('MAX_PREPARING_RETRIES')
+  expect(retry).toContain('if (!canUseDesktop(row) || !canAutomaticallyReadCatalogue(row)) continue;')
+  expect(retry).toMatch(/if \(!SharedCatalogueProgress\.mayRetryAutomatically\(\s*backend\.state\(row\) == DesktopBackend\.State\.CATALOGUE_PREPARING,\s*backend\.ordinaryCatalogueReadFailed\(row\), attempts\)\) continue;/)
+  expect(catalogueProgress).toMatch(/FAST_RETRY_LIMIT = 6;/)
+  expect(catalogueProgress).toContain('return attempts < FAST_RETRY_LIMIT && (preparing || ordinaryFailure);')
+  expect(retry).toContain('preparingRetries.put(row.localId, attempts + 1);')
   expect(retry).toContain('refreshDesktop(row);')
   expect(retry).not.toMatch(/loadArchived|loadManagement|requestControl/)
 })
