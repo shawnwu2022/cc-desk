@@ -222,6 +222,25 @@ describe('UiPrimitives_Interactions', () => {
     expect(store.toasts.find((toast) => toast.id === id)).toBeUndefined()
   })
 
+  it('preserves the focused toast when a fourth notification arrives', async () => {
+    const store = useNotificationsStore()
+    const first = store.pushToast({ kind: 'info', messageKey: 'rename' })
+    const second = store.pushToast({ kind: 'success', messageKey: 'archive' })
+    const third = store.pushToast({ kind: 'info', messageKey: 'refresh' })
+    const wrapper = mount(AppToastHost, { attachTo: document.body, global: { plugins: [i18n] } })
+    mounted.push(wrapper)
+    const close = wrapper.get<HTMLButtonElement>('.ui-toast:first-child button')
+    close.element.focus()
+    expect(document.activeElement).toBe(close.element)
+    const fourth = store.pushToast({ kind: 'warning', messageKey: 'retry' })
+    await nextTick()
+    expect(store.toasts.map(toast => toast.id)).toEqual([first, third, fourth])
+    expect(store.toasts.some(toast => toast.id === second)).toBe(false)
+    expect(document.activeElement).toBe(close.element)
+    await close.trigger('click')
+    expect(store.toasts.map(toast => toast.id)).toEqual([third, fourth])
+  })
+
   // 内联错误不会升级为全局中断，行动按钮有清晰文本。
   it('Notice_LocalAction_014', async () => {
     const wrapper = mount(InlineNotice, { props: { kind: 'warning', message: 'Resource unavailable', actionLabel: 'Retry' } })

@@ -373,7 +373,14 @@ it('Feedback_StaleConfirmCannotCloseNew_006', async () => {
 
 // 单个 CLI 未登录只显示工具级横幅，不阻断另一 CLI 或提升为全页失败。
 it('Feedback_OneCliFailureStaysPartial_007', async () => {
+  const codexProfile = (await io.profiles()).profiles[0]
+  const claudeProfile = { ...codexProfile, id: 'cc', revision: '1', cli: 'claude', name: 'Claude', programPath: { mode: 'set', value: '/tools/claude' } }
+  io.profiles.mockResolvedValueOnce({ revision: '7', profiles: [codexProfile, claudeProfile] })
+  io.availability.mockImplementation(async (profileId, profileRevision) => ({
+    profileId, profileRevision, cli: profileId === 'cc' ? 'claude' : 'codex', state: 'available-unverified', hostStatus: 'available', certified: false,
+  }))
   render(); await flushPromises(); const codex = await running()
+  expect(useCliProfilesStore().selected.claude?.id).toBe('cc')
   const tabs = useNativeTabsStore(); const claude = tabs.create({ cli: 'claude', projectId: 'project', projectPath: '/repo', profileId: 'cc', profileRevision: '1', action: { kind: 'new' } }); tabs.markError(claude.tabId, 'AUTH_REQUIRED')
   await flushPromises()
   expect(document.querySelector('[data-cli-banner]')?.textContent).toContain('Claude Code')

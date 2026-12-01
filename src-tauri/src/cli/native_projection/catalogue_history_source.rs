@@ -52,7 +52,7 @@ impl ClaudeArchiveSnapshot {
                         .entry(id)
                         .or_default()
                         .push((crate::store::normalize_path_str(&path), value));
-                } else if payload.is_some() {
+                } else if payload.is_some_and(|marker| !is_opencode_archive_marker(marker)) {
                     return Err(error("REMOTE_CATALOGUE_SOURCE_UNAVAILABLE"));
                 }
             }
@@ -112,6 +112,47 @@ impl ClaudeArchiveSnapshot {
             },
         ))
     }
+}
+
+// Archive preferences share one store; only a well-formed OpenCode claim is
+// unrelated to all Claude UUIDs. Ambiguous or malformed markers still fail closed.
+fn is_opencode_archive_marker(payload: &str) -> bool {
+    let Ok([version, context, session, id]) = serde_json::from_str::<[String; 4]>(payload) else {
+        return false;
+    };
+    if version != "native-history-v2"
+        || id.len() <= 4
+        || id.len() > 256
+        || !id.starts_with("ses_")
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return false;
+    }
+    let Ok([schema, provider, profile, revision, project, path]) =
+        serde_json::from_str::<[String; 6]>(&context)
+    else {
+        return false;
+    };
+    let Ok([host, session_provider, root, session_id]) =
+        serde_json::from_str::<[String; 4]>(&session)
+    else {
+        return false;
+    };
+    schema == "native-history-v1"
+        && provider == "opencode"
+        && session_provider == provider
+        && host == "local"
+        && session_id == id
+        && root.len() == 64
+        && root
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && revision.parse::<u64>().is_ok()
+        && [profile, project, path]
+            .iter()
+            .all(|part| !part.trim().is_empty() && !part.contains('\0'))
 }
 
 fn archive_flag(value: bool) -> ArchiveEvidence {
@@ -658,6 +699,75 @@ mod tests {
             observe(vec![native.clone()])[0].archive,
             ArchiveEvidence::Unknown
         );
+    }
+
+    #[test]
+    fn claude_archive_snapshot_does_not_reject_a_valid_opencode_marker() {
+        use std::collections::{BTreeMap, BTreeSet, HashMap};
+        let mut source = expected_source();
+        source.cli = CliKind::Claude;
+        let path = crate::store::normalize_path_str("C:/fixture/project");
+        let projects = BTreeMap::from([(
+            "a".into(),
+            ClaudeArchiveProject {
+                root: source.source_root_key.clone(),
+                aliases: BTreeSet::from([path.clone()]),
+            },
+        )]);
+        let raw_id = "ses_fixture_123";
+        let marker = |context_provider: &str, session_provider: &str, key_id: &str| {
+            let context = serde_json::to_string(&[
+                "native-history-v1",
+                context_provider,
+                "fixture-opencode",
+                "2",
+                "a",
+                &path,
+            ])
+            .unwrap();
+            let session =
+                serde_json::to_string(&["local", session_provider, &"a".repeat(64), key_id])
+                    .unwrap();
+            format!(
+                "native-history:{}",
+                serde_json::to_string(&["native-history-v2", &context, &session, raw_id,]).unwrap()
+            )
+        };
+        let claude_id = uuid::Uuid::from_u128(42);
+        let snapshot = |foreign: String| {
+            ClaudeArchiveSnapshot::new(
+                projects.clone(),
+                HashMap::from([(path.clone(), vec![claude_id.to_string(), foreign])]),
+            )
+        };
+        let mixed = snapshot(marker("opencode", "opencode", raw_id)).unwrap();
+        assert_eq!(mixed.exact_claims(claude_id).len(), 1);
+        assert_eq!(
+            mixed
+                .classify(&source, "a", "fixture", claude_id)
+                .unwrap()
+                .1,
+            ArchiveEvidence::Unknown
+        );
+        assert_eq!(
+            mixed
+                .classify(&source, "a", "fixture", uuid::Uuid::from_u128(43))
+                .unwrap()
+                .1,
+            ArchiveEvidence::NotArchived
+        );
+        for invalid in [
+            marker("claude", "opencode", raw_id),
+            marker("opencode", "claude", raw_id),
+            marker("opencode", "opencode", "ses_wrong_id"),
+            marker("opencode", "opencode", raw_id).replace(&"a".repeat(64), "not-a-sqlite-scope"),
+            "native-history:not-json".into(),
+        ] {
+            assert_eq!(
+                snapshot(invalid).unwrap_err().code,
+                "REMOTE_CATALOGUE_SOURCE_UNAVAILABLE"
+            );
+        }
     }
 
     fn number(value: &str) -> WireU64 {

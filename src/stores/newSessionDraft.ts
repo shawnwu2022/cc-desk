@@ -104,15 +104,26 @@ export const useNewSessionDraftStore = defineStore('new-session-draft', () => {
       throw new Error('NEW_SESSION_PREFERENCE_SAVE_FAILED')
     }
   }
-  function availabilityFor(identity?: Pick<UnifiedProjectIdentity, 'projectPath'>) { return Object.fromEntries((['claude', 'codex', 'opencode', 'antigravity'] as const).map(tool => {
-    const config = identity ? preferred(identity, tool) : profiles.selected[tool]
-    const evidence = [...tabs.tabs.values()].reverse().filter(tab => tab.cli === tool && tab.profileId === config?.id && tab.profileRevision === config?.revision)
-      .sort((a, b) => b.lastActivityAt - a.lastActivityAt)
-    const latest = evidence[0]
-    const checked = config ? preflight.value[configKey(config)] : undefined
-    const failureStillCurrent = latest?.errorCode === 'PROGRAM_UNAVAILABLE' && !checked?.observedFailures.includes(failureIdentity(latest))
-    return [tool, latest?.status === 'running' ? 'available' : failureStillCurrent ? 'unavailable' : checked?.state ?? 'unknown']
-  })) as Record<UnifiedCliKind, 'unknown' | 'available' | 'unavailable'> }
+  function availabilityFor(identity?: Pick<UnifiedProjectIdentity, 'projectPath'>) {
+    const selected = (tool: UnifiedCliKind) => identity ? preferred(identity, tool) : profiles.selected[tool]
+    const configs = { claude: selected('claude'), codex: selected('codex'), opencode: selected('opencode'), antigravity: selected('antigravity') }
+    const latestByTool: Partial<Record<UnifiedCliKind, NativeCliTab>> = {}
+    for (const tab of tabs.tabs.values()) {
+      const tool = tab.cli
+      const config = configs[tool]
+      if (!config || tab.profileId !== config.id || tab.profileRevision !== config.revision) continue
+      const previous = latestByTool[tool]
+      // Preserve the old reverse-then-stable-sort preference for later inserted ties.
+      if (!previous || tab.lastActivityAt >= previous.lastActivityAt) latestByTool[tool] = tab
+    }
+    return Object.fromEntries((['claude', 'codex', 'opencode', 'antigravity'] as const).map(tool => {
+      const config = configs[tool]
+      const latest = latestByTool[tool]
+      const checked = config ? preflight.value[configKey(config)] : undefined
+      const failureStillCurrent = latest?.errorCode === 'PROGRAM_UNAVAILABLE' && !checked?.observedFailures.includes(failureIdentity(latest))
+      return [tool, latest?.status === 'running' ? 'available' : failureStillCurrent ? 'unavailable' : checked?.state ?? 'unknown']
+    })) as Record<UnifiedCliKind, 'unknown' | 'available' | 'unavailable'>
+  }
   const cliAvailability = computed(() => availabilityFor(project.value ?? undefined))
   // 默认 CLI 被支持开关关闭时回落到仍启用的 CLI，避免入口隐藏后草稿仍开出被屏蔽的工具。
   function initialTool(): UnifiedCliKind {

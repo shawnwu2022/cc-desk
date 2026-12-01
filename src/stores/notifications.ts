@@ -47,7 +47,10 @@ export const useNotificationsStore = defineStore('notifications', () => {
     const id = `toast-${++sequence}`
     const toast: Toast = { id, kind: input.kind, messageKey: input.messageKey }
     if (input.dedupeKey) toast.dedupeKey = input.dedupeKey
-    if (toasts.value.length === 3) dismissToast(toasts.value[0].id)
+    if (toasts.value.length === 3) {
+      const replaceable = toasts.value.find((item) => expiry.get(item.id)?.timer != null)
+      dismissToast((replaceable ?? toasts.value[0]).id)
+    }
     toasts.value.push(toast)
     expiry.set(id, { timer: null, remaining: TOAST_LIFETIME_MS, started: Date.now() })
     resumeToast(id)
