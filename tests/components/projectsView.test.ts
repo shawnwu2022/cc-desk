@@ -252,6 +252,46 @@ describe('Unified project management page', () => {
     expect(wrapper.get('.project-name').text()).toBe('开发工作')
     expect(document.querySelector('[role="dialog"]')).toBeNull()
   })
+  it.each([
+    ['Enter', { isComposing: true }],
+    ['Enter', { keyCode: 229 }],
+    ['Escape', { isComposing: true }],
+    ['Escape', { keyCode: 229 }],
+  ] as const)('leaves project rename open for IME %s (%j)', async (key, composition) => {
+    useAppStore().cachedProjects = [{ path: 'C:/work/desk', name: 'Desk' }]
+    const setDisplayName = vi.fn()
+    mockIPC((command, payload) => {
+      if (command === 'get_app_config') return { language: 'en', terminalTheme: 'cc-box-light', hiddenProjects: [], claudeEnvVars: { TEST: 'x' } }
+      if (command === 'get_projects_state') return { pinnedProjects: [], archivedSessions: {}, displayNames: {} }
+      if (command === 'set_display_name') {
+        setDisplayName(payload)
+        return { pinnedProjects: [], archivedSessions: {}, displayNames: { 'c:/work/desk': 'Complete alias' } }
+      }
+      if (command === 'get_projects') return []
+      if (command === 'cli_list_projects') return { revision: '0', projects: [] }
+      return undefined
+    })
+    const wrapper = render(); await flushPromises()
+    await wrapper.get('[data-project-overflow]').trigger('click'); await flushPromises()
+    document.querySelector<HTMLElement>('[data-item-id="rename"]')!.click(); await flushPromises()
+    const input = document.querySelector<HTMLInputElement>('[role="dialog"] input')!
+    input.value = 'Partial alias'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    const composing = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...composition })
+    input.dispatchEvent(composing)
+    await flushPromises()
+    expect(setDisplayName).not.toHaveBeenCalled()
+    expect(document.querySelector('[role="dialog"] input')).toBe(input)
+    expect(composing.defaultPrevented).toBe(false)
+    input.value = 'Complete alias'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await flushPromises()
+    expect(setDisplayName).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('.project-name').text()).toBe('Complete alias')
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+  })
+
   // 隐藏页面不能保留菜单焦点，目录行的新建入口进入现有统一创建流程。
   it('Projects_NewSessionAndInactiveMenu_008', async () => {
     useAppStore().cachedProjects = [{ path: 'C:/work/desk', name: 'Desk' }]

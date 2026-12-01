@@ -63,7 +63,10 @@ function close() {
 }
 function onKeydown(event: KeyboardEvent) {
   if (!isTop()) return
-  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); return }
+  if (event.key === 'Escape') {
+    if (event.isComposing || event.keyCode === 229) return
+    event.preventDefault(); event.stopPropagation(); close(); return
+  }
   if (event.key !== 'Tab') return
   const controls = focusable()
   const first = controls[0]; const last = controls[controls.length - 1]
