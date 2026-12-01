@@ -4,6 +4,14 @@
 
 <!-- Generated from docs/release-notes.json by node scripts/release-notes.js docs. -->
 
+## [0.28.0-rc.19]
+
+Workbench and pairing improvements
+
+- Android avoids redrawing an unchanged shared session list and explains terminal draft limits before you send.
+- The browser terminal links to pairing and explains when to reload before retrying. Browser-native controls now use the active light or dark palette.
+- Test channel only. No physical handset, production relay or end-to-end speed claim.
+
 ## [0.28.0-rc.18]
 
 Workbench and remote connection fixes

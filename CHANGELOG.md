@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.28.0-rc.19] - 2026-12-01
+
+### Improved
+
+- Android Workbench avoids redrawing an unchanged, verified all-computer ordinary session list. Initial renders and changed inputs still show the full list.
+- The Android terminal explains draft limits before sending and does not partially accept a toolbar paste that no longer fits.
+- The standalone browser terminal links to device pairing and explains when a reload is needed to retry a profile lookup.
+- Both standalone browser pages apply the active palette to browser-native controls.
+
+### Validation scope
+
+- A synthetic JVM fixture counts avoided row renders, not phone latency. Physical handset and production relay acceptance were not performed.
+- New diagnostic fixtures characterize long Claude history and the existing generic OpenCode body refusal. They do not claim to fix either reader.
+
 ## [0.28.0-rc.18] - 2026-12-01
 
 ### Fixed

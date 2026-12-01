@@ -1,6 +1,10 @@
 {
   "schemaVersion": 1,
   "releases": {
+    "0.28.0-rc.19": {
+      "en": "Workbench and pairing improvements\n\n- Android avoids redrawing an unchanged shared session list and explains terminal draft limits before you send.\n- The browser terminal links to pairing and explains when to reload before retrying. Browser-native controls now use the active light or dark palette.\n- Test channel only. No physical handset, production relay or end-to-end speed claim.",
+      "zh": "工作台和配对体验改进\n\n- 安卓共享会话列表没有变化时不再整页重绘，终端发送前会提示草稿格式和大小限制。\n- 浏览器终端新增配对入口，并提示何时刷新页面后再试。浏览器原生控件也会随当前亮暗外观切换。\n- 仅测试渠道。未进行真机或生产中转验收，不代表整条读取链路的耗时。"
+    },
     "0.28.0-rc.18": {
       "en": "Workbench and remote connection fixes\n\n- Android restores project reads on returning to the app, returns to the previous tab from Settings, and offers code entry when camera permission is denied.\n- Windows tracks verifiable Claude resumes started by explicit ID and allows a brief wait for a busy history reader.\n- Standalone browser pages follow system appearance, and terminal input waits for a fresh frame after reconnecting.\n- Test channel only. Use matching Windows and Android builds. Physical handset and production relay acceptance were not performed.",
       "zh": "工作台与远程连接修复\n\n- 安卓回到前台会重新读取项目，退出设置回到原页面，拒绝相机权限后可改用配对码。\n- Windows 可识别通过明确 ID 恢复且通过校验的 Claude 运行状态；后台扫描占用时，历史读取可短暂等待。\n- 浏览器页面随系统切换亮暗，终端重连后先显示新画面再接受输入。\n- 仅测试渠道，请配套使用同版 Windows 和安卓客户端。未进行真机或生产中转验收。"
