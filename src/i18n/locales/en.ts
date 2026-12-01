@@ -380,6 +380,7 @@ export default {
   newSessionArgvFormatError: "These arguments require JSON to preserve their exact values.",
   newSessionArgvError: "Check the launch configuration and arguments. JSON must be a string array; arguments cannot contain null characters.",
   newSessionCreate: "Create session",
+  newSessionContinueLatest: "Continue latest session",
   newSessionContinueRestore: "Continue to restore",
   newSessionPreparationFailed: "The project or launch configuration could not be prepared safely. Retry explicitly, or choose an existing configuration in More options. Launches are never retried automatically.",
   launchPreparationConfigurationRequired: "Choose the CLI program and check this launch configuration before starting a session. Save your changes, then explicitly retry or create a session.",

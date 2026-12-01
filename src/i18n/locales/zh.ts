@@ -380,6 +380,7 @@ export default {
   newSessionArgvFormatError: "此参数无法用逐行方式精确表示，请保留 JSON。",
   newSessionArgvError: "请检查启动配置和参数。JSON 必须是字符串数组，参数不能包含空字符。",
   newSessionCreate: "创建会话",
+  newSessionContinueLatest: "继续最近会话",
   newSessionContinueRestore: "继续恢复",
   newSessionPreparationFailed: "未能安全准备项目或启动配置。可明确重试，或在更多选项中选择已有配置；不会自动重复启动。",
   launchPreparationConfigurationRequired: "请先选择命令行程序并检查启动配置。保存后，再明确重试或新建会话。",
