@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.28.0-rc.22] - 2026-12-01
+
+### Fixed
+
+- Scope startup CLI warnings to the current project's selected configuration.
+- Preserve keyboard focus when clearing desktop session search.
+- Accept the displayed v-prefixed tag in historical version search.
+- Avoid replacing an active notification when an inactive one can be evicted.
+- Clarify the Chinese partial project-loading notice.
+
+### Validation scope
+
+- Desktop component and isolated regression tests do not establish physical handset, production relay or native historical installation acceptance.
+
 ## [0.28.0-rc.21] - 2026-12-01
 
 ### Fixed

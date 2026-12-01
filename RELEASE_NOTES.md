@@ -4,6 +4,15 @@
 
 <!-- Generated from docs/release-notes.json by node scripts/release-notes.js docs. -->
 
+## [0.28.0-rc.22]
+
+Desktop workspace and settings fixes
+
+- Startup warnings now check the launch configuration selected for the current project. A broken configuration elsewhere no longer triggers a warning in a project with a usable selection.
+- Clearing session search keeps the keyboard focus in the field. Historical version search accepts the full tag displayed in the list, including its v prefix.
+- Bursts of notifications no longer discard the one you are reading or using while another can be removed. The Chinese project-loading notice clarifies that some projects are still available.
+- Test channel only. No physical handset, production relay or native historical installation acceptance.
+
 ## [0.28.0-rc.21]
 
 Project and history fixes
