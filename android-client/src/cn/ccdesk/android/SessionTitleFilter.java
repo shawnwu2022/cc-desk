@@ -12,6 +12,10 @@ final class SessionTitleFilter {
 
     static boolean matches(String normalizedQuery, String alias, String visibleTitle) {
         return normalizedQuery.isEmpty() || normalize(alias).contains(normalizedQuery)
-            || (visibleTitle != null && normalize(visibleTitle).contains(normalizedQuery));
+            || matchesTitle(normalizedQuery, visibleTitle);
+    }
+
+    static boolean matchesTitle(String normalizedQuery, String visibleTitle) {
+        return visibleTitle != null && normalize(visibleTitle).contains(normalizedQuery);
     }
 }

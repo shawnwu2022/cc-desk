@@ -20,7 +20,10 @@ public final class SessionTitleFilterTest {
     }
 
     private static void expect(boolean expected, String query, String alias, String visibleTitle) {
-        if (SessionTitleFilter.matches(SessionTitleFilter.normalize(query), alias, visibleTitle) != expected)
+        String normalized = SessionTitleFilter.normalize(query);
+        if (SessionTitleFilter.matches(normalized, alias, visibleTitle) != expected
+                || (SessionTitleFilter.matches(normalized, alias, null)
+                    || SessionTitleFilter.matchesTitle(normalized, visibleTitle)) != expected)
             throw new AssertionError("Unexpected title filter result");
     }
 }
