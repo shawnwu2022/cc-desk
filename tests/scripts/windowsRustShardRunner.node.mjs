@@ -397,14 +397,23 @@ test('RustRunner_NativeImageStaging_PreservesVerifiedBytes', async t => {
   fs.mkdirSync(temp);
   const executable = 'src-tauri/target/debug/deps/cc_desk-test.exe';
   const dll = 'src-tauri/target/debug/verified.dll';
-  const files = [executable, dll].map(file => {
+  const runtime = ["debug", "debug/deps"].flatMap(directory =>
+    ["conpty.dll", "OpenConsole.exe", "LICENSE-Microsoft-ConPTY.txt"].map(name => `src-tauri/target/${directory}/${name}`));
+  fs.mkdirSync(path.join(root, "src-tauri/conpty"), { recursive: true });
+  fs.writeFileSync(path.join(root, "src-tauri/conpty/manifest.json"), JSON.stringify({ files:
+    ["conpty.dll", "OpenConsole.exe", "LICENSE-Microsoft-ConPTY.txt"].map(name => ({ name })) }));
+  const files = [executable, dll, ...runtime].map(file => {
     const bytes = Buffer.from(file, 'utf8');
     fs.writeFileSync(path.join(src, file), bytes);
     return { path: file, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
   });
-  const stage = stageVerifiedNativeHarness(src, files, executable, temp);
+  const stage = stageVerifiedNativeHarness(src, files, executable, temp, runtime);
   try {
     assert.notEqual(stage.command, path.join(src, executable));
+    for (const file of runtime) {
+      const directory = file.includes("/deps/") ? path.dirname(stage.command) : path.dirname(path.dirname(stage.command));
+      assert.deepEqual(fs.readFileSync(path.join(directory, path.basename(file))), fs.readFileSync(path.join(src, file)));
+    }
     assert.deepEqual(fs.readFileSync(stage.command), fs.readFileSync(path.join(src, executable)));
     assert.deepEqual(fs.readFileSync(path.join(path.dirname(stage.command), '..', 'verified.dll')),
       fs.readFileSync(path.join(src, dll)));
@@ -417,7 +426,9 @@ test('RustRunner_NativeImageStaging_PreservesVerifiedBytes', async t => {
     try { assert.deepEqual(fs.readFileSync(hosted.command), fs.readFileSync(path.join(src, executable))); }
     finally { hosted.dispose(); }
   }
-  fs.appendFileSync(path.join(src, executable), 'mismatch');
-  assert.throws(() => stageVerifiedNativeHarness(src, files, executable, temp), /hash\/size mismatch/);
+  const missing = runtime.find(file => file.endsWith('/deps/OpenConsole.exe'));
+  assert.throws(() => stageVerifiedNativeHarness(src, files.filter(file => file.path !== missing), executable, temp, runtime), /runtime binding missing/);
+  fs.appendFileSync(path.join(src, missing), 'mismatch');
+  assert.throws(() => stageVerifiedNativeHarness(src, files, executable, temp, runtime), /hash\/size mismatch/);
   assert.deepEqual(fs.readdirSync(temp), []);
 });

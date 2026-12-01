@@ -331,10 +331,12 @@ export function verifyBundle(options = {}) {
   return { plan, bundle, context: c };
 }
 
-// Only copy the bound native harness and its verified adjacent dynamic libraries.
-export function stageVerifiedNativeHarness(bundle, files, executable, tempParent) {
+// Stage the bound native harness, its dynamic libraries and the pinned ConPTY runtime.
+export function stageVerifiedNativeHarness(bundle, files, executable, tempParent, runtimePaths) {
   requireThat(/^src-tauri\/target\/debug\/deps\/[^/]+\.exe$/i.test(executable), 'invalid native staging image');
-  const chosen = files.filter(file => file.path === executable
+  const runtime = new Set(runtimePaths.map(file => file.toLowerCase()));
+  requireThat([...runtime].every(required => files.some(file => file.path.toLowerCase() === required)), "staged ConPTY runtime binding missing");
+  const chosen = files.filter(file => file.path === executable || runtime.has(file.path.toLowerCase())
     || /^src-tauri\/target\/debug\/(?:deps\/)?[^/]+\.dll$/i.test(file.path));
   requireThat(chosen.filter(file => file.path === executable).length === 1
     && new Set(chosen.map(file => file.path.toLowerCase())).size === chosen.length, 'invalid staged payload inventory');
@@ -380,7 +382,7 @@ export function stageHostedNativeHarness(plan, bundle, context, executable) {
     '$ErrorActionPreference="Stop"; $volume=@(Get-Volume -FilePath $env:CC_NATIVE_STAGE_PATH); if ($volume.Count -ne 1 -or $volume[0].DriveType -ne "Fixed" -or $volume[0].FileSystem -ne "NTFS") { exit 1 }'],
     context.root, { ...context.environment, CC_NATIVE_STAGE_PATH: tempParent });
   requireThat(result.exitCode === 0, 'native staging requires a verified fixed NTFS volume');
-  return stageVerifiedNativeHarness(bundle, plan.files, executable, tempParent);
+  return stageVerifiedNativeHarness(bundle, plan.files, executable, tempParent, conptyRuntimePaths(context.root));
 }
 
 export async function runShard(options = {}) {
