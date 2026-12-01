@@ -57,7 +57,8 @@ watch(() => props.open, async (open) => {
     if (props.open) focusItem(enabledItems().find((item) => !item.danger)?.id ?? null)
   } else {
     document.removeEventListener('pointerdown', onOutsidePointer)
-    if (returnFocus && opener?.isConnected) opener.focus()
+    // The menu is gone. Only restore if the action has not moved focus elsewhere.
+    if (returnFocus && opener?.isConnected && document.activeElement === document.body) opener.focus()
   }
 }, { immediate: true, flush: 'post' })
 watch(items, async () => {

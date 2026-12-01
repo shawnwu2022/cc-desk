@@ -53,6 +53,23 @@ describe('UiPrimitives_Interactions', () => {
     expect(wrapper.emitted('update:open')).toEqual([[false]])
   })
 
+  it.each(['click', 'keydown'] as const)('Menu selection preserves destination focus after %s', async event => {
+    const opener = document.createElement('button')
+    const destination = document.createElement('input')
+    document.body.append(opener, destination); opener.focus()
+    const wrapper = mount(AppMenu, { attachTo: document.body, props: {
+      open: true, label: 'Actions', items: [{ id: 'rename', label: 'Rename' }],
+      onSelect: () => destination.focus(),
+    } })
+    mounted.push(wrapper); await nextTick()
+    expect(document.activeElement).toBe(wrapper.get('[role="menuitem"]').element)
+    await wrapper.get('[role="menuitem"]').trigger(event, event === 'keydown' ? { key: 'Enter' } : undefined)
+    expect(wrapper.emitted('select')).toEqual([['rename']])
+    expect(document.activeElement).toBe(destination)
+    await wrapper.setProps({ open: false })
+    expect(document.activeElement).toBe(destination)
+  })
+
   // Esc 关闭菜单并将焦点返回打开菜单的控件。
   it('Menu_EscapeReturn_002', async () => {
     const opener = document.createElement('button')
@@ -73,6 +90,21 @@ describe('UiPrimitives_Interactions', () => {
     wrapper.get('[role="menu"]').element.dispatchEvent(event)
     expect(wrapper.emitted('update:open')).toEqual([[false]])
     expect(event.defaultPrevented).toBe(false)
+  })
+
+  it.each(['Tab', 'pointerdown'] as const)('Menu %s close does not restore the opener', async event => {
+    const opener = document.createElement('button')
+    const outside = document.createElement('button')
+    document.body.append(opener, outside); opener.focus()
+    const wrapper = mount(AppMenu, { attachTo: document.body, props: {
+      open: true, label: 'Actions', items: [{ id: 'rename', label: 'Rename' }],
+    } })
+    mounted.push(wrapper); await nextTick()
+    if (event === 'Tab') await wrapper.get('[role="menuitem"]').trigger('keydown', { key: 'Tab' })
+    else outside.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    expect(wrapper.emitted('update:open')).toEqual([[false]])
+    await wrapper.setProps({ open: false })
+    expect(document.activeElement).toBe(document.body)
   })
 
   // 对话框默认聚焦安全按钮，Esc 关闭后返回原控件。
