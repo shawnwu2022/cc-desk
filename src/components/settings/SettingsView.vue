@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, h, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SETTINGS_SECTIONS, useSidebarStore, normalizeSettingsSection } from '@/stores/sidebar'
 import { useAppStore } from '@/stores/app'
 import AppButton from '@/components/ui/AppButton.vue'
 import IconButton from '@/components/ui/IconButton.vue'
 import InlineNotice from '@/components/ui/InlineNotice.vue'
+import LoadingState from '@/components/ui/LoadingState.vue'
 import LaunchConfigurationsSection from './sections/LaunchConfigurationsSection.vue'
 import GeneralSection from './sections/GeneralSection.vue'
 import AppearanceSection from './sections/AppearanceSection.vue'
@@ -20,7 +21,11 @@ const sidebar = useSidebarStore()
 const app = useAppStore()
 const currentVersion = __APP_VERSION__
 const section = computed(() => normalizeSettingsSection(sidebar.activeSettingsSection))
-const RemoteConnectionsView = defineAsyncComponent(() => import('@/components/remote/RemoteConnectionsView.vue'))
+const RemoteConnectionsView = defineAsyncComponent({
+  loader: () => import('@/components/remote/RemoteConnectionsView.vue'),
+  loadingComponent: () => h(LoadingState, { label: t('loading'), 'data-remote-settings-loading': '' }),
+  delay: 0,
+})
 const remoteVisited = ref(false)
 // Keep pairing and its expiry timer alive while the owner browses other settings.
 watch(section, current => { if (current === 'remote') remoteVisited.value = true }, { immediate: true })
