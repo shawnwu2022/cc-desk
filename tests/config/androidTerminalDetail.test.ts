@@ -17,7 +17,7 @@ it('TerminalDetail_ReadonlyReconnectOnOriginalVerifiedDevice_001', () => {
 })
 
 it('TerminalDetail_IncomingFrameCannotMutateCompose_002', () => {
-  const update = panel.slice(panel.indexOf('void update('), panel.indexOf('private void scheduleScroll('))
+  const update = panel.slice(panel.indexOf('void update('), panel.indexOf('private void updateConnectionBadge('))
   expect(update).toContain('scheduleScroll(viewport.nextLayout())')
   expect(update).not.toMatch(/draft\.getText|actions\.send|scrollTo\(/)
   expect(panel).toContain('if (!active || pending || closed) return;')

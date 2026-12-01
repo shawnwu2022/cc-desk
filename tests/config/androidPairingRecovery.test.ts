@@ -7,7 +7,7 @@ const journal = source('PairingRecoveryJournal')
 const activity = source('MainActivity')
 
 it('AndroidPairing_StagesBeforeNativeAndPublishesOnlyAfterDurableIndex_001', () => {
-  expect(backend).toMatch(/recovery\.stage\(attempt\.link\);\s*attempt\.handle = nativeBeginPairing/)
+  expect(backend).toMatch(/recovery\.stage\(attempt\.link\);\s*if \(!dispatch\.begin\(\)\) return;\s*attempt\.handle = nativeBeginPairing/)
   expect(backend).toMatch(/if \(!recovery\.promote\(attempt\.link, desktop, store\)\)[\s\S]*paired\.put\(attempt\.id,[\s\S]*attempt\.callback\.approved\(desktop\)/)
   expect(journal).toMatch(/store\.addApproved\(approved\);\s*remove\(link\.id\);/)
   expect(journal).not.toContain('copyCode')
@@ -31,6 +31,6 @@ it('AndroidPairing_CancelWaitsForTheWorkerAndPreservesAnAlreadyCommittedResult_0
   expect(cancelUi).toMatch(/backend\.cancelEnrollment\(removed -> runOnUiThread\(\(\) ->[\s\S]*finishEnrollment\(epoch,/)
   expect(activity).toMatch(/finishEnrollment\(epoch, PairingNotice\.SAVED\)/)
   const cancelWorker = backend.slice(backend.indexOf('void cancelEnrollment('), backend.indexOf('@Override public void close()'))
-  expect(cancelWorker).toMatch(/executor\.execute\(\(\) -> \{[\s\S]*Attempt attempt = pending;[\s\S]*if \(attempt == null\) return;[\s\S]*recovery\.remove\(attempt\.id\);[\s\S]*cancelPending\(\);[\s\S]*completion\.accept\(removed\)/)
+  expect(cancelWorker).toMatch(/dispatch\.cancelBeforeSend\(\);\s*executor\.execute\(\(\) -> \{[\s\S]*Attempt attempt = pending;\s*if \(attempt == null \|\| attempt\.dispatch != dispatch\) return;[\s\S]*recovery\.remove\(attempt\.id\);[\s\S]*cancelPending\(\);[\s\S]*completion\.accept\(removed\)/)
   expect(journal).toMatch(/target\.delete\(\);[\s\S]*!base\.exists\(\)[\s\S]*"\.new"[\s\S]*"\.bak"/)
 })

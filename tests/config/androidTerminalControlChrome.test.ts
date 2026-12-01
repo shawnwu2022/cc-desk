@@ -20,10 +20,21 @@ it('AndroidTerminal_KeyShelfUsesImeInsetsAndKeepsActionsExplicit_002', () => {
   expect(activity).toContain('controlPanel.requestApplyInsets()')
   expect(panel).toContain('Math.max(safe.bottom, ime.bottom)')
   expect(panel).toContain('keyShelf.updateIme(insets.isVisible(WindowInsets.Type.ime()))')
-  expect(panel).toMatch(/Key\.LEFT, Key\.DOWN, Key\.UP, Key\.RIGHT, Key\.TAB/)
+  const keyOrder = panel.match(/Key\[\] order = \{([^}]+)\}/)?.[1]
+  expect(keyOrder?.match(/Key\.[A-Z_]+/g)?.sort()).toEqual([
+    'Key.BACKSPACE', 'Key.CTRL_C', 'Key.DOWN', 'Key.ENTER', 'Key.ESCAPE', 'Key.LEFT', 'Key.RIGHT', 'Key.TAB', 'Key.UP',
+  ])
   expect(panel).toContain('request(false, (completion) -> actions.key(key, completion))')
   expect(panel).toContain('draft.setEnabled(!closed && !uncertain && !(pending && pendingText))')
   expect(panel).toContain('boolean enabled = active && !pending && !closed;')
   expect(panel).toContain('send.setEnabled(enabled && draft.length() != 0)')
-  expect(panel).not.toMatch(/requestFocus\(|showSoftInput\(|setOnEditorActionListener\(/)
+  const pasteStart = panel.indexOf('private void pasteIntoDraft(')
+  const pasteEnd = panel.indexOf('private void scheduleScroll(', pasteStart)
+  const paste = panel.slice(pasteStart, pasteEnd)
+  expect(panel).toContain('paste.setOnClickListener(unused -> pasteIntoDraft())')
+  expect(paste).toContain('draft.getText().replace(')
+  expect(paste).toContain('draft.requestFocus()')
+  expect(paste).not.toMatch(/actions\.(send|key)|request\(/)
+  expect(panel.slice(0, pasteStart) + panel.slice(pasteEnd)).not.toMatch(/requestFocus\(/)
+  expect(panel).not.toMatch(/showSoftInput\(|setOnEditorActionListener\(/)
 })

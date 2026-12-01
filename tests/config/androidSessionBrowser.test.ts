@@ -12,11 +12,13 @@ it('AndroidSessionBrowser_RefreshKeepsSearchMountedAndKeepsAccessGates_001', () 
   expect(home.includes('WindowInsets.Type.ime()')).toBe(true)
 })
 
-it('AndroidSessionBrowser_RecreationSavesOnlyHomeTab_002', () => {
+it('AndroidSessionBrowser_RecreationSavesOnlyNavigationFlags_002', () => {
   const main = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
-  expect(main).toMatch(/showingSessions = state != null && state\.getBoolean\(HOME_SESSIONS, false\)/)
+  expect(main).toMatch(/showingSettings = state != null && state\.getBoolean\(HOME_SETTINGS, false\)/)
+  expect(main).toMatch(/showingProjects = !showingSettings && state != null && state\.getBoolean\(HOME_PROJECTS, false\)/)
+  expect(main).toMatch(/showingSessions = !showingSettings && !showingProjects && \(state == null \|\| state\.getBoolean\(HOME_SESSIONS, true\)\)/)
   const save = main.match(/void onSaveInstanceState\(Bundle state\) \{([^}]+)\}/)?.[1]
-  expect(save?.trim().replace(/\s+/g, ' ')).toBe('super.onSaveInstanceState(state); state.putBoolean(HOME_SESSIONS, showingSessions);')
+  expect(save?.trim().replace(/\s+/g, ' ')).toBe('super.onSaveInstanceState(state); state.putBoolean(HOME_SESSIONS, showingSessions); state.putBoolean(HOME_SETTINGS, showingSettings); state.putBoolean(HOME_PROJECTS, showingProjects);')
   expect(main).toContain('search.setSaveEnabled(false)')
   expect(main).toContain('FLAG_SECURE')
 })

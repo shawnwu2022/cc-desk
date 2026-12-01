@@ -224,6 +224,31 @@ fn unpack_wire(wire: &[u8], now_ms: u64) -> Result<(u64, [u8; 64]), ChannelError
 pub struct VerifiedManagementRoute {
     route: ManagementRoute,
     end: Instant,
+    workbench: bool,
+}
+
+impl VerifiedManagementRoute {
+    /// A device-authorized selection must explicitly be bound to the
+    /// management subroute. A workbench overview proof cannot enter it.
+    pub fn from_workbench(
+        ready: crate::workspace_rendezvous::VerifiedWorkbenchReady,
+        tunnel: [u8; 16],
+    ) -> Result<Self, ChannelError> {
+        let (selection, end) = ready.into_management_selection(tunnel).ok_or(Denied)?;
+        Ok(Self {
+            route: ManagementRoute {
+                tunnel,
+                membership_binding: selection.membership_binding,
+                offer: selection.offer,
+                offer_digest: selection.offer_digest,
+                selection: selection.nonce,
+                host: selection.pair.host,
+                phone: selection.pair.phone,
+            },
+            end,
+            workbench: true,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -260,6 +285,7 @@ fn verify_route(
     Ok(VerifiedManagementRoute {
         route,
         end: start + Duration::from_millis(duration),
+        workbench: false,
     })
 }
 
@@ -269,6 +295,7 @@ pub enum ManagementOutcome {
     Applied = 1,
     Denied = 2,
     Unknown = 3,
+    ControlPrepared = 6,
 }
 
 #[derive(Clone)]
@@ -515,7 +542,11 @@ where
     D: Future<Output = O>,
     O: Into<ManagementDispatch>,
 {
-    let VerifiedManagementRoute { route, end } = verified;
+    let VerifiedManagementRoute {
+        route,
+        end,
+        workbench,
+    } = verified;
     bounded(end, &mut cancel, admitted(current(route))).await?;
     let mut tls = crate::tls::accept_protocol(
         io,
@@ -554,6 +585,11 @@ where
     }
     bounded(end, &mut cancel, admitted(current(route))).await?;
     let action = request.action.clone();
+    let control = matches!(action, ManagementAction::Control);
+    let controller_route = control || matches!(action, ManagementAction::Resume);
+    if controller_route && !workbench {
+        return Err(Denied);
+    }
     let reconnect = matches!(action, ManagementAction::Reconnect);
     let prepared = bounded(end, &mut cancel, async { Ok(prepare(request).await) }).await?;
     bounded(end, &mut cancel, admitted(current(route))).await?;
@@ -578,7 +614,9 @@ where
     };
     match outcome {
         ManagementDispatch::Outcome(outcome) => {
-            if reconnect && outcome == ManagementOutcome::Applied {
+            if ((reconnect || control) && outcome == ManagementOutcome::Applied)
+                || (!controller_route && outcome == ManagementOutcome::ControlPrepared)
+            {
                 return Err(Denied);
             }
             bounded(end, &mut cancel, send(&mut tls._io, &[outcome as u8]))
@@ -662,6 +700,7 @@ where
         None,
         None::<fn(Vec<ManagementRow>) -> std::future::Ready<Option<ManagementRequest>>>,
         None::<fn(String) -> bool>,
+        None,
     )
     .await
 }
@@ -689,6 +728,7 @@ where
         Some(mode),
         Some(choose),
         None::<fn(String) -> bool>,
+        None,
     )
     .await
 }
@@ -718,6 +758,40 @@ where
         Some(mode),
         Some(choose),
         Some(project),
+        None,
+    )
+    .await
+}
+
+/// Reports the one-shot opaque controller offer reference only after the
+/// exact typed management transaction is confirmed, never for a lost result.
+#[allow(clippy::too_many_arguments)]
+pub async fn invoke_with_workbench_handoff<S, I>(
+    io: Unbound<S>,
+    identity: LocalIdentity,
+    pin: PeerPin,
+    verified: VerifiedManagementRoute,
+    cancel: CancelToken,
+    mode: ListMode,
+    choose: impl FnOnce(Vec<ManagementRow>) -> I,
+    project: impl FnMut(String) -> bool,
+    handoff: &mut (dyn FnMut([u8; 16]) + Send),
+) -> Result<ManagementOutcome, ChannelError>
+where
+    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    I: Future<Output = Option<ManagementRequest>>,
+{
+    invoke_inner(
+        io,
+        identity,
+        pin,
+        verified,
+        cancel,
+        None,
+        Some(mode),
+        Some(choose),
+        Some(project),
+        Some(handoff),
     )
     .await
 }
@@ -733,12 +807,17 @@ async fn invoke_inner<S, I>(
     mode: Option<ListMode>,
     choose: Option<impl FnOnce(Vec<ManagementRow>) -> I>,
     mut project: Option<impl FnMut(String) -> bool>,
+    mut handoff: Option<&mut (dyn FnMut([u8; 16]) + Send)>,
 ) -> Result<ManagementOutcome, ChannelError>
 where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     I: Future<Output = Option<ManagementRequest>>,
 {
-    let VerifiedManagementRoute { route, end } = verified;
+    let VerifiedManagementRoute {
+        route,
+        end,
+        workbench,
+    } = verified;
     if pin.endpoint_id() != route.host {
         return Err(Denied);
     }
@@ -775,13 +854,22 @@ where
         request.ok_or(Denied)?
     };
     let reconnect = matches!(request.action, ManagementAction::Reconnect);
+    let control = matches!(request.action, ManagementAction::Control);
+    let controller_route = control || matches!(request.action, ManagementAction::Resume);
+    if controller_route && (!workbench || handoff.is_none()) {
+        return Err(Denied);
+    }
     let request = request.encode()?;
     bounded(end, &mut cancel, send(&mut tls._io, &request)).await?;
     let challenge = bounded(end, &mut cancel, take::<1>(&mut tls._io)).await?;
+    let mut token_for_handoff = None;
     match challenge {
         [0] => {}
         [1] => {
             let token = bounded(end, &mut cancel, take::<32>(&mut tls._io)).await?;
+            if controller_route {
+                token_for_handoff = Some(control_offer_id(token));
+            }
             bounded(end, &mut cancel, send(&mut tls._io, &token))
                 .await
                 .map_err(|_| OutcomeUnknown)?;
@@ -794,7 +882,8 @@ where
             .await
             .map_err(|_| OutcomeUnknown)?;
         match (challenge, state) {
-            ([1], [1]) if !reconnect => break ManagementOutcome::Applied,
+            ([1], [1]) if !reconnect && !control => break ManagementOutcome::Applied,
+            ([1], [6]) if controller_route => break ManagementOutcome::ControlPrepared,
             (_, [2]) if !showed => break ManagementOutcome::Denied,
             ([1], [3]) if !showed => break ManagementOutcome::Unknown,
             ([1], [VIEW_ENDED]) if reconnect && showed => break ManagementOutcome::Applied,
@@ -834,7 +923,19 @@ where
     })
     .await
     .map_err(|_| OutcomeUnknown)?;
+    if outcome == ManagementOutcome::ControlPrepared {
+        let id = token_for_handoff
+            .filter(|id| *id != [0; 16])
+            .ok_or(OutcomeUnknown)?;
+        handoff.as_mut().ok_or(OutcomeUnknown)?(id);
+    }
     Ok(outcome)
+}
+
+pub fn control_offer_id(token: [u8; 32]) -> [u8; 16] {
+    let mut id = [0; 16];
+    id.copy_from_slice(&token[..16]);
+    id
 }
 
 #[cfg(test)]
@@ -1367,5 +1468,56 @@ mod tests {
             ),
         );
         assert!(server.is_err() && phone.is_err());
+    }
+
+    #[tokio::test]
+    async fn legacy_management_cannot_prepare_workbench_control() {
+        let host = fixture();
+        let phone = fixture();
+        let host_route = verified(&host);
+        let phone_route = verified(&phone);
+        let row = ManagementRow {
+            reference: [11; 32],
+            title: "Original running session".into(),
+            lifecycle: crate::session_catalogue::DisplayLifecycle::Open,
+            archived: false,
+        };
+        let (a, b) = tokio::io::duplex(8192);
+        let (_h, hc) = crate::cancellation();
+        let (_p, pc) = crate::cancellation();
+        let mut forbidden = |_| panic!("old route returned a controller offer");
+        let (server, client) = tokio::join!(
+            serve_with_inventory(
+                Unbound::new(a),
+                host.host,
+                host.phone_pin,
+                host_route,
+                hc,
+                |_| ready(true),
+                |_| ready(Ok(vec![row.clone()])),
+                |_| -> std::future::Ready<Option<([u8; 32], ())>> {
+                    panic!("old route attempted controller prepare")
+                },
+                |(), _, _, _, _| -> std::future::Ready<ManagementOutcome> {
+                    panic!("old route attempted controller dispatch")
+                },
+            ),
+            invoke_with_workbench_handoff(
+                Unbound::new(b),
+                phone.phone,
+                phone.host_pin,
+                phone_route,
+                pc,
+                ListMode::Sessions,
+                |_| ready(Some(ManagementRequest {
+                    reference: row.reference,
+                    action: ManagementAction::Control
+                })),
+                |_| panic!("old route sent a projection in response to control"),
+                &mut forbidden,
+            )
+        );
+        assert!(server.is_err());
+        assert_eq!(client, Err(ChannelError::Denied));
     }
 }

@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory=$true)][string]$Sdk,
     [Parameter(Mandatory=$true)][string]$Jdk,
-    [Parameter(Mandatory=$true)][string]$ZxingCore
+    [Parameter(Mandatory=$true)][string]$ZxingCore,
+    [string]$OutputRoot
 )
 $ErrorActionPreference = 'Stop'
 $ZxingCore = (Resolve-Path -LiteralPath $ZxingCore).Path
@@ -9,7 +10,17 @@ if ((Get-FileHash -LiteralPath $ZxingCore -Algorithm SHA256).Hash -ne '8D8064C16
     throw 'Expected the pinned ZXing Core 3.5.3 Maven artifact'
 }
 $root = $PSScriptRoot
-$out = Join-Path $root ('out/' + [guid]::NewGuid().ToString('N'))
+if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
+    $OutputRoot = Join-Path $root 'out'
+} else {
+    $directory = Get-Item -LiteralPath $OutputRoot
+    if (-not $directory.PSIsContainer -or $directory.PSProvider.Name -ne 'FileSystem' -or
+        ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'OutputRoot must be an existing physical directory'
+    }
+    $OutputRoot = $directory.FullName
+}
+$out = Join-Path $OutputRoot ([guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force "$out/platform", "$out/unit" | Out-Null
 $platform = Join-Path $Sdk 'platforms/android-35/android.jar'
 $signature = "$root/src/cn/ccdesk/android/P256Signature.java"
@@ -62,3 +73,32 @@ if ($LASTEXITCODE -ne 0) { throw 'Scan preview geometry test failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Whole desktop target JVM test compilation failed' }
 & "$Jdk/bin/java.exe" -cp "$out/unit" cn.ccdesk.android.WholeDesktopTargetTest
 if ($LASTEXITCODE -ne 0) { throw 'Whole desktop target JVM test failed' }
+
+& "$Jdk/bin/javac.exe" -encoding UTF-8 -d "$out/unit" "$root/src/cn/ccdesk/android/MobileAppearance.java" "$root/tests/cn/ccdesk/android/MobileAppearanceTest.java"
+if ($LASTEXITCODE -ne 0) { throw 'Mobile appearance JVM test compile failed' }
+& "$Jdk/bin/java.exe" -classpath "$out/unit" cn.ccdesk.android.MobileAppearanceTest
+if ($LASTEXITCODE -ne 0) { throw 'Mobile appearance JVM test failed' }
+
+& "$Jdk/bin/javac.exe" -encoding UTF-8 -d "$out/unit" "$root/src/cn/ccdesk/android/WorkbenchFilter.java" "$root/src/cn/ccdesk/android/MobileSessionActions.java" "$root/tests/cn/ccdesk/android/WorkbenchFilterTest.java" "$root/tests/cn/ccdesk/android/MobileSessionActionsTest.java"
+if ($LASTEXITCODE -ne 0) { throw 'Mobile workbench JVM test compilation failed' }
+& "$Jdk/bin/java.exe" -classpath "$out/unit" cn.ccdesk.android.WorkbenchFilterTest
+if ($LASTEXITCODE -ne 0) { throw 'Workbench filter JVM test failed' }
+& "$Jdk/bin/java.exe" -classpath "$out/unit" cn.ccdesk.android.MobileSessionActionsTest
+if ($LASTEXITCODE -ne 0) { throw 'Session actions JVM test failed' }
+
+
+& "$Jdk/bin/javac.exe" -encoding UTF-8 -d "$out/unit" "$root/src/cn/ccdesk/android/SharedCatalogueProgress.java" "$root/tests/cn/ccdesk/android/SharedCatalogueProgressTest.java"
+if ($LASTEXITCODE -ne 0) { throw 'Shared catalogue status JVM test compile failed' }
+& "$Jdk/bin/java.exe" -classpath "$out/unit" cn.ccdesk.android.SharedCatalogueProgressTest
+if ($LASTEXITCODE -ne 0) { throw 'Shared catalogue status JVM test failed' }
+
+& "$Jdk/bin/javac.exe" -encoding UTF-8 -d "$out/unit" "$root/src/cn/ccdesk/android/PairingDispatch.java" "$root/tests/cn/ccdesk/android/PairingDispatchTest.java"
+if ($LASTEXITCODE -ne 0) { throw 'Pairing dispatch test compilation failed' }
+& "$Jdk/bin/java.exe" -cp "$out/unit" cn.ccdesk.android.PairingDispatchTest
+if ($LASTEXITCODE -ne 0) { throw 'Pairing dispatch test failed' }
+
+& "$Jdk/bin/javac.exe" -encoding UTF-8 -d "$out/unit" "$root/src/cn/ccdesk/android/TerminalViewMode.java" "$root/tests/cn/ccdesk/android/TerminalViewModeTest.java"
+if ($LASTEXITCODE -ne 0) { throw 'Terminal view mode JVM test compile failed' }
+& "$Jdk/bin/java.exe" -classpath "$out/unit" cn.ccdesk.android.TerminalViewModeTest
+if ($LASTEXITCODE -ne 0) { throw 'Terminal view mode JVM test failed' }
+Write-Output 'Android API 35 and JVM checks passed'

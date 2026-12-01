@@ -2,11 +2,12 @@
 use super::*;
 use crate::cli::{
     native_projection::{catalogue_history_source::RetainedHistory, wire::ScopeTarget},
-    native_runtime::ManagementPortfolio,
+    native_runtime::{ManagementPortfolio, WorkbenchReferences},
     types::WireU64,
 };
 use crate::remote_host_approval::native_observer_enrollment::store::DeviceSummary;
 use cc_desk_remote_security::{
+    self as security,
     catalogue_read_channel::{self, CataloguePair, ReadError},
     catalogue_rendezvous::{
         CatalogueOffer, CatalogueReady, CatalogueSelection, CATALOGUE_SELECTION_MIN_REMAINING_MS,
@@ -16,6 +17,7 @@ use cc_desk_remote_security::{
         verify_offer as verify_management_offer, ManagementOffer, ManagementRoute,
         VerifiedManagementRoute,
     },
+    workspace_rendezvous::WorkbenchIntent,
     P256Spki, Role,
 };
 use cc_desk_remote_transport::wss::{
@@ -74,15 +76,29 @@ pub(super) struct CatalogueOwner {
     pending_clear: Arc<super::shares_owner::PendingCatalogueClear>,
     epoch: AtomicU64,
     reading: tokio::sync::Mutex<()>,
+    references: Arc<WorkbenchReferences>,
+    history_references: Arc<WorkbenchReferences>,
+    terminal_reservation: parking_lot::Mutex<Option<TerminalReservation>>,
+}
+
+struct TerminalReservation {
+    run: crate::run_supervisor::NativeRunAdmission,
+    offer: [u8; 16],
+    connect_end: Instant,
+    confirmed: bool,
+    dialogue_locator: Option<security::session_catalogue::LiveCatalogueLocator>,
 }
 
 enum RouteSource {
     Read(Arc<RetainedHistory>),
     ReadAll(
         Arc<ManagementPortfolio>,
-        crate::remote_catalogue_snapshot::Snapshot<DisplayRow>,
+        crate::remote_catalogue_snapshot::Snapshot<
+            security::session_catalogue::RetainedCatalogueRow,
+        >,
     ),
     Manage(Arc<ManagementPortfolio>),
+    Projects(Arc<ManagementPortfolio>),
 }
 
 #[derive(Clone, Copy)]
@@ -92,6 +108,14 @@ enum RoutePurpose {
     // This selector comes from the desktop's protected management reference
     // table, never from a renderer or phone-provided native selector.
     Manage,
+    Projects,
+    Workbench,
+}
+
+impl RoutePurpose {
+    fn repeating_read(self) -> bool {
+        matches!(self, Self::ReadAll | Self::Workbench)
+    }
 }
 
 const MANAGEMENT_WINDOW: Duration = Duration::from_secs(300);
@@ -211,7 +235,7 @@ impl Owner {
             {
                 project_ids.len()
             }
-            (None, RoutePurpose::ReadAll | RoutePurpose::Manage) => 0,
+            (None, RoutePurpose::ReadAll | RoutePurpose::Manage | RoutePurpose::Projects) => 0,
             _ => return Err(locked()),
         };
 
@@ -227,6 +251,9 @@ impl Owner {
         })
         .await
         .map_err(|_| uncertain())??;
+        if device.full_access_recorded {
+            return Err(locked());
+        }
         let relay_pair = RelayPair {
             request_id: device.request_id,
             tunnel: device.tunnel,
@@ -268,6 +295,13 @@ impl Owner {
                     "Allow this phone to list unarchived sessions from visible local projects across supported CLIs?\n\nDevice: {suffix}\n\nSharing stops when CC Desk closes or you stop sharing. This does not allow terminal input, archived sessions, or session changes."
                 ),
             ),
+            RoutePurpose::Projects => (
+                "Allow read-only project list",
+                format!(
+                    "Allow this phone to read the display aliases and available CLI types of eligible local projects once?\n\nDevice: {suffix}\n\nProjects without a shareable alias do not appear. This does not share paths, sessions, or terminal input."
+                ),
+            ),
+            RoutePurpose::Workbench => return Err(locked()),
             RoutePurpose::Manage => (
                 "Allow session management",
                 format!(
@@ -295,7 +329,8 @@ impl Owner {
                     RoutePurpose::Manage => {
                         Until(self.deadline.min(Instant::now() + MANAGEMENT_WINDOW))
                     }
-                    RoutePurpose::Read(_) => Until(approval_end),
+                    RoutePurpose::Read(_) | RoutePurpose::Projects => Until(approval_end),
+                    RoutePurpose::Workbench => return Err(locked()),
                 };
                 let owner = self.clone();
                 let desktop_window = window.clone();
@@ -319,6 +354,13 @@ impl Owner {
                                 owner.runtime.catalogue_fence.clone(),
                             ),
                         ),
+                        (None, RoutePurpose::Projects) => RouteSource::Projects(Arc::new(
+                            owner
+                                .runtime
+                                .retain_owner_management_portfolio(&owner.caller, || {
+                                    owner.check_catalogue_device(&device, route_window)
+                                })?,
+                        )),
                         (None, RoutePurpose::Manage) => RouteSource::Manage(Arc::new(
                             owner
                                 .runtime
@@ -342,6 +384,9 @@ impl Owner {
                         pending_clear: Arc::default(),
                         epoch: AtomicU64::new(0),
                         reading: tokio::sync::Mutex::new(()),
+                        references: Arc::default(),
+                        history_references: Arc::default(),
+                        terminal_reservation: parking_lot::Mutex::default(),
                     }))
                 })
                 .await
@@ -369,7 +414,7 @@ impl Owner {
                 .list_locked()
                 .map_err(|_| locked())?
                 .iter()
-                .any(|device| device == expected)
+                .any(|device| device.same_pair_state(expected))
         {
             return Err(locked());
         }
@@ -402,6 +447,17 @@ impl Owner {
             .await
     }
 
+    // This remains a one-shot explicit approval, distinct from session sharing.
+    pub(crate) async fn start_workspace_read(
+        self: &Arc<Self>,
+        target: DeviceTarget,
+        app: &AppHandle,
+        window: &Window,
+    ) -> Result<Snapshot, SafeError> {
+        self.start_paired_route(target, None, RoutePurpose::Projects, app, window)
+            .await
+    }
+
     /// Backend-only entry once management has supplied an opaque reference.
     /// Existing listing and terminal consent cannot reach this path.
     #[allow(dead_code)]
@@ -429,6 +485,18 @@ impl Owner {
             .map_err(|_| error("REMOTE_PAIRING_BUSY"))?;
         if let Some(scope) = &scope {
             scope.validate()?;
+        }
+        // Never ask for project consent while an existing share would be
+        // displaced. Check again at slot installation, after user consent.
+        if matches!(purpose, RoutePurpose::Projects)
+            && self
+                .sharing
+                .lock()
+                .await
+                .as_ref()
+                .is_some_and(|task| !task.completely_retired())
+        {
+            return Err(error("REMOTE_PAIRING_BUSY"));
         }
         let Some(owner) = self
             .approve_paired_route(target, scope, purpose, app, window)
@@ -536,17 +604,146 @@ impl Owner {
             pending_clear: Arc::default(),
             epoch: AtomicU64::new(0),
             reading: tokio::sync::Mutex::new(()),
+            references: Arc::default(),
+            history_references: Arc::default(),
+            terminal_reservation: parking_lot::Mutex::default(),
         }))
         .await
     }
 
+    pub(super) async fn start_authorized_workbench(
+        self: &Arc<Self>,
+        tunnel: [u8; 16],
+        window: &Window,
+    ) -> Result<(), SafeError> {
+        self.check()?;
+        let (_, pairs) = self.listing().await?;
+        let source = self.clone();
+        let (device, portfolio) = tokio::task::spawn_blocking(move || {
+            let device = source
+                .store
+                .list_locked()
+                .map_err(|_| locked())?
+                .into_iter()
+                .find(|d| {
+                    d.tunnel == tunnel
+                        && d.state == DeviceState::Confirmed
+                        && d.full_access_recorded
+                })
+                .ok_or_else(locked)?;
+            require_one_live_member(&pairs, &RelayPair::from_device(&device))?;
+            let check = || source.check_full_device(&device);
+            check()?;
+            let portfolio = source
+                .runtime
+                .retain_owner_management_portfolio(&source.caller, check)?;
+            Ok::<_, SafeError>((device, portfolio))
+        })
+        .await
+        .map_err(|_| uncertain())??;
+        // Legacy sharing may already occupy this tunnel. Only migrate its
+        // ordinary catalog. Never close live input or touch another device.
+        let replace_ordinary = {
+            let legacy = self.sharing.lock().await;
+            match legacy.as_ref().filter(|task| task.tunnel == tunnel) {
+                Some(task) if task.replaceable_by_workbench() => true,
+                Some(_) => return Err(error("REMOTE_PAIRING_BUSY")),
+                None => false,
+            }
+        };
+        if replace_ordinary {
+            self.stop_share(Some(tunnel)).await?;
+        }
+        let mut tasks = self.workbenches.lock().await;
+        if tasks
+            .get(&tunnel)
+            .is_some_and(|task| !task.completely_retired())
+        {
+            return Ok(());
+        }
+        let pair = CataloguePair {
+            host: P256Spki::new(&self.profile.endpoint_spki())
+                .map_err(|_| locked())?
+                .endpoint_id(Role::Host),
+            client: P256Spki::new(&device.phone_endpoint_spki)
+                .map_err(|_| locked())?
+                .endpoint_id(Role::Client),
+        };
+        let owner = Arc::new(CatalogueOwner {
+            owner: self.clone(),
+            desktop_window: window.clone(),
+            device,
+            pair,
+            purpose: RoutePurpose::Workbench,
+            grant_id: uuid::Uuid::new_v4(),
+            retained: RouteSource::ReadAll(
+                Arc::new(portfolio),
+                crate::remote_catalogue_snapshot::Snapshot::new(
+                    self.runtime.catalogue_fence.clone(),
+                ),
+            ),
+            window: CatalogueWindow::WhileDesktopOpen,
+            lifetime: NativeRevocation::new(),
+            pending_clear: Arc::default(),
+            epoch: AtomicU64::new(0),
+            reading: tokio::sync::Mutex::new(()),
+            references: Arc::default(),
+            history_references: Arc::default(),
+            terminal_reservation: parking_lot::Mutex::default(),
+        });
+        let offer = owner.sign_offer().await?;
+        tasks.insert(tunnel, Self::spawn_catalogue_task(owner, offer));
+        Ok(())
+    }
+
+    fn check_full_device(&self, expected: &DeviceSummary) -> Result<(), SafeError> {
+        self.check_document()?;
+        if !expected.full_access_recorded
+            || expected.state != DeviceState::Confirmed
+            || !self
+                .store
+                .list_locked()
+                .map_err(|_| locked())?
+                .iter()
+                .any(|d| d == expected)
+        {
+            return Err(locked());
+        }
+        self.check_document()
+    }
+
     async fn install_catalogue_task(&self, owner: Arc<CatalogueOwner>) -> Result<(), SafeError> {
         self.check()?;
-        self.stop_share(None).await?;
+        if self
+            .workbenches
+            .lock()
+            .await
+            .get(&owner.device.tunnel)
+            .is_some_and(|task| !task.completely_retired())
+        {
+            return Err(error("REMOTE_PAIRING_BUSY"));
+        }
+        let project_read = matches!(owner.purpose, RoutePurpose::Projects);
+        if !project_read {
+            self.stop_share(None).await?;
+        }
         self.check()?;
         let offer = owner.sign_offer().await?;
+        let mut slot = self.sharing.lock().await;
         self.check()?;
+        if project_read && slot.as_ref().is_some_and(|task| !task.completely_retired()) {
+            return Err(error("REMOTE_PAIRING_BUSY"));
+        }
+        *slot = Some(Self::spawn_catalogue_task(owner, offer));
+        Ok(())
+    }
+
+    fn spawn_catalogue_task(
+        owner: Arc<CatalogueOwner>,
+        offer: SignedCatalogueOffer,
+    ) -> super::shares_owner::Task {
         let tunnel = owner.device.tunnel;
+        let ordinary = matches!(owner.purpose, RoutePurpose::ReadAll);
         let catalogue_lifetime = owner.lifetime.clone();
         let pending_clear = owner.pending_clear.clone();
         let (stop, cancel) = tokio::sync::watch::channel(false);
@@ -560,7 +757,10 @@ impl Owner {
             let cache_owner = owner.clone();
             let cache_stop = cancel.clone();
             let serve = async {
-                if matches!(owner.purpose, RoutePurpose::ReadAll | RoutePurpose::Manage) {
+                if matches!(
+                    owner.purpose,
+                    RoutePurpose::ReadAll | RoutePurpose::Manage | RoutePurpose::Workbench
+                ) {
                     owner
                         .serve_catalogue_window(offer, cancel, &retirement, &status)
                         .await
@@ -586,7 +786,7 @@ impl Owner {
             status.store(if result.is_ok() { 0 } else { 3 }, Ordering::Release);
             result
         });
-        *self.sharing.lock().await = Some(super::shares_owner::Task::new(
+        super::shares_owner::Task::new(
             tunnel,
             phase,
             stop,
@@ -594,8 +794,8 @@ impl Owner {
             retired,
             catalogue_lifetime,
             pending_clear,
-        ));
-        Ok(())
+        )
+        .ordinary_catalogue(ordinary)
     }
 }
 
@@ -645,6 +845,27 @@ impl CatalogueOwner {
             if !closed {
                 return Err(uncertain());
             }
+            let reservation = self.terminal_reservation.lock().take();
+            if result.is_ok() && !stopped(&stop) {
+                if let Some(reservation) = reservation.filter(|r| r.confirmed) {
+                    let terminal_retired = AtomicBool::new(true);
+                    let terminal = self
+                        .serve_terminal_reservation(
+                            reservation,
+                            &mut stop,
+                            &terminal_retired,
+                            status,
+                        )
+                        .await;
+                    if !terminal_retired.load(Ordering::Acquire) {
+                        return Err(uncertain());
+                    }
+                    if terminal.is_err() && self.verify_current().await.is_err() {
+                        retired.store(true, Ordering::Release);
+                        return Err(locked());
+                    }
+                }
+            }
             if !catalogue_can_rotate(
                 Instant::now(),
                 self.window.cap(Instant::now(), OFFER_TTL),
@@ -682,6 +903,272 @@ impl CatalogueOwner {
         }
     }
 
+    fn reserve_terminal(
+        &self,
+        run: crate::run_supervisor::NativeRunAdmission,
+        offer: [u8; 16],
+        dialogue_locator: Option<security::session_catalogue::LiveCatalogueLocator>,
+    ) -> Result<(), SafeError> {
+        if !matches!(self.purpose, RoutePurpose::Workbench) || offer == [0; 16] {
+            return Err(locked());
+        }
+        self.check_current()?;
+        run.scope()?;
+        let mut reservation = self.terminal_reservation.lock();
+        if reservation.is_some() {
+            return Err(locked());
+        }
+        *reservation = Some(TerminalReservation {
+            run,
+            offer,
+            connect_end: Instant::now() + Duration::from_secs(25),
+            confirmed: false,
+            dialogue_locator,
+        });
+        Ok(())
+    }
+
+    fn dialogue_reader(
+        self: &Arc<Self>,
+        run: &crate::run_supervisor::NativeRunAdmission,
+        locator: Option<security::session_catalogue::LiveCatalogueLocator>,
+    ) -> Result<crate::remote_host::DialogueReader, SafeError> {
+        let key = run.admitted_run_key()?;
+        let (_, run_current) = run.network_checks()?;
+        let weak = Arc::downgrade(self);
+        Ok(Arc::new(move |offset, end| {
+            use cc_desk_remote_record::control_io::{DialogueLine, MAX_DIALOGUE_TEXT};
+            let route = weak.upgrade()?;
+            let locator = locator?;
+            let _slot = CATALOGUE_SCAN_SLOT.try_acquire().ok()?;
+            let RouteSource::ReadAll(portfolio, _) = &route.retained else {
+                return None;
+            };
+            let current = || {
+                if std::time::Instant::now() >= end
+                    || !run_current()
+                    || !route.device.full_access_recorded
+                {
+                    return Err(locked());
+                }
+                route.check_current()
+            };
+            current().ok()?;
+            let page = route
+                .owner
+                .runtime
+                .read_workbench_history_page(
+                    &route.owner.caller,
+                    portfolio,
+                    locator,
+                    route.next_inventory_epoch().ok()?,
+                    offset,
+                    Some(&key),
+                    current,
+                )
+                .ok()?;
+            current().ok()?;
+            let lines = page
+                .messages
+                .into_iter()
+                .map(|mut message| {
+                    let mut end = message.text.len().min(MAX_DIALOGUE_TEXT);
+                    while !message.text.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    let truncated = message.truncated || end < message.text.len();
+                    message.text.truncate(end);
+                    DialogueLine {
+                        assistant: message.assistant,
+                        text: message.text,
+                        truncated,
+                    }
+                })
+                .collect();
+            Some((lines, page.has_more))
+        }))
+    }
+
+    async fn serve_terminal_reservation(
+        self: &Arc<Self>,
+        reservation: TerminalReservation,
+        stop: &mut tokio::sync::watch::Receiver<bool>,
+        retired: &AtomicBool,
+        status: &AtomicU8,
+    ) -> Result<(), SafeError> {
+        use crate::remote_host_approval::native_observer_enrollment::data;
+        let TerminalReservation {
+            run,
+            offer,
+            connect_end,
+            confirmed,
+            dialogue_locator,
+        } = reservation;
+        if !confirmed {
+            return Err(locked());
+        }
+        if *stop.borrow() || Instant::now() >= connect_end {
+            return Ok(());
+        }
+        self.verify_current().await?;
+        let expiry = Instant::now() + Duration::from_secs(300);
+        let setup = self
+            .owner
+            .profile
+            .catalogue_operation(&self.owner.lifetime, &self.lifetime, connect_end)
+            .map_err(|_| locked())?;
+        let catalog = Arc::new(
+            control::sign_workbench_control(
+                setup,
+                RelayPair::from_device(&self.device),
+                run,
+                offer,
+                connect_end,
+                expiry,
+            )
+            .await
+            .map_err(|_| locked())?,
+        );
+        let remaining = catalog.deadline().saturating_duration_since(Instant::now());
+        if remaining < Duration::from_secs(3) || *stop.borrow() {
+            return Ok(());
+        }
+        let mut active = None;
+        retired.store(false, Ordering::Release);
+        let result = async {
+            let answer = self
+                .catalogue_wire(
+                    ShareCommand::Publish {
+                        tunnel: self.device.tunnel,
+                        ttl_seconds: remaining.as_secs().saturating_add(1).min(60) as u16,
+                        catalog_envelope: catalog.wire.clone(),
+                    },
+                    connect_end,
+                )
+                .await?;
+            if !matches!(answer, ShareResponse::Published { tunnel, catalog_digest, .. }
+                if tunnel == hex(&self.device.tunnel) && catalog_digest == hex(&catalog.digest))
+            {
+                return Err(uncertain());
+            }
+            while !*stop.borrow() && Instant::now() < connect_end {
+                match self
+                    .catalogue_wire(
+                        ShareCommand::ReadSelection {
+                            tunnel: self.device.tunnel,
+                        },
+                        connect_end,
+                    )
+                    .await?
+                {
+                    ShareResponse::Selection {
+                        tunnel,
+                        catalog_digest,
+                        scope_offer_id,
+                        selection_id,
+                    } => {
+                        let chosen = ShareSelectionKey {
+                            tunnel: decode(&tunnel).map_err(|_| locked())?,
+                            catalog_digest: decode(&catalog_digest).map_err(|_| locked())?,
+                            scope_offer_id: decode(&scope_offer_id).map_err(|_| locked())?,
+                            selection_id: decode(&selection_id).map_err(|_| locked())?,
+                        };
+                        let (run, role) = catalog.target(&chosen).map_err(|_| locked())?;
+                        if role != cc_desk_remote_record::grant::DataRole::Controller {
+                            return Err(locked());
+                        }
+                        let controller = data::Controller {
+                            owner: self.owner.host_service.native_controller_host(run)?,
+                            runtime: self.owner.runtime.clone(),
+                            dialogue: Some(self.dialogue_reader(run, dialogue_locator)?),
+                        };
+                        let current = self.clone();
+                        active = Some(
+                            data::start(
+                                self.owner.profile.clone(),
+                                self.owner.address,
+                                &self.lifetime,
+                                self.device.clone(),
+                                run.observer_admission_copy()?,
+                                Some(controller),
+                                catalog.authority_end,
+                                catalog.deadline(),
+                                Some(Arc::new(move || current.check_current().is_ok())),
+                            )
+                            .map_err(|_| locked())?,
+                        );
+                        active
+                            .as_mut()
+                            .ok_or_else(locked)?
+                            .arm_receipt(catalog.deadline())
+                            .await
+                            .map_err(|_| uncertain())?;
+                        let setup = self
+                            .owner
+                            .profile
+                            .catalogue_operation(&self.owner.lifetime, &self.lifetime, connect_end)
+                            .map_err(|_| locked())?;
+                        let ready = control::sign_ready(setup, catalog.clone(), chosen.clone())
+                            .await
+                            .map_err(|_| uncertain())?;
+                        if !matches!(
+                            self.catalogue_wire(
+                                ShareCommand::Answer {
+                                    selection: chosen,
+                                    ready_envelope: ready,
+                                },
+                                connect_end
+                            )
+                            .await?,
+                            ShareResponse::Answered { .. }
+                        ) {
+                            return Err(uncertain());
+                        }
+                        break;
+                    }
+                    ShareResponse::SelectionEmpty { .. } => {}
+                    _ => return Err(uncertain()),
+                }
+                tokio::select! {
+                    biased;
+                    _ = stop.changed() => {},
+                    _ = tokio::time::sleep(Duration::from_millis(400)) => {},
+                }
+            }
+            while let Some(stream) = active.as_ref() {
+                if *stop.borrow() || stream.is_finished() || Instant::now() >= expiry {
+                    break;
+                }
+                self.verify_current().await?;
+                if stream.installed() {
+                    status.store(4, Ordering::Release);
+                }
+                tokio::select! {
+                    biased;
+                    _ = stop.changed() => {},
+                    _ = tokio::time::sleep(Duration::from_millis(350)) => {},
+                }
+            }
+            Ok(())
+        }
+        .await;
+        if let Some(mut stream) = active {
+            stream.retire().await.map_err(|_| uncertain())?;
+        }
+        let cleared = self
+            .owner
+            .clear_exact_catalogue(self.device.tunnel, catalog.digest)
+            .await;
+        if cleared != ExactClear::Confirmed {
+            if cleared == ExactClear::Retryable {
+                self.pending_clear.remember(catalog.digest);
+            }
+            return Err(uncertain());
+        }
+        retired.store(true, Ordering::Release);
+        result
+    }
+
     async fn publish_and_serve(
         self: &Arc<Self>,
         offer: SignedCatalogueOffer,
@@ -692,9 +1179,14 @@ impl CatalogueOwner {
         let mut attempted_publish = false;
         let endpoint_retired = AtomicBool::new(true);
         let result = async {
+            let minimum = if matches!(self.purpose, RoutePurpose::Workbench) {
+                security::workspace_rendezvous::MIN_WORKBENCH_SELECTION_MS
+            } else {
+                CATALOGUE_SELECTION_MIN_REMAINING_MS
+            };
             let remaining = offer.offer.expires_unix_ms.saturating_sub(unix_millis()?);
             let offer_end = Instant::now() + Duration::from_millis(remaining).min(OFFER_TTL);
-            if *stop.borrow() || remaining < CATALOGUE_SELECTION_MIN_REMAINING_MS {
+            if *stop.borrow() || remaining < minimum {
                 return Ok(());
             }
             self.verify_current().await?;
@@ -721,8 +1213,7 @@ impl CatalogueOwner {
             loop {
                 if *stop.borrow()
                     || !self.window.is_open(Instant::now())
-                    || offer.offer.expires_unix_ms.saturating_sub(unix_millis()?)
-                        < CATALOGUE_SELECTION_MIN_REMAINING_MS
+                    || offer.offer.expires_unix_ms.saturating_sub(unix_millis()?) < minimum
                 {
                     return Ok(());
                 }
@@ -770,9 +1261,8 @@ impl CatalogueOwner {
         // Clear this exact digest, including an uncertain publish. It cannot
         // clear another grant; the relay also expires it with a bounded TTL.
         let endpoint_closed = endpoint_retired.load(Ordering::Acquire);
-        let may_retry = matches!(self.purpose, RoutePurpose::ReadAll)
-            && endpoint_closed
-            && !self.lifetime.is_revoked();
+        let may_retry =
+            self.purpose.repeating_read() && endpoint_closed && !self.lifetime.is_revoked();
         let cleaned = wait_for_exact_clear(
             &mut stop,
             may_retry,
@@ -781,10 +1271,7 @@ impl CatalogueOwner {
             || status.store(5, Ordering::Release),
         )
         .await;
-        if endpoint_closed
-            && matches!(self.purpose, RoutePurpose::ReadAll)
-            && cleaned == ExactClear::Retryable
-        {
+        if endpoint_closed && self.purpose.repeating_read() && cleaned == ExactClear::Retryable {
             self.pending_clear.remember(offer.digest);
         }
         if cleaned != ExactClear::Confirmed || !endpoint_closed {
@@ -799,7 +1286,7 @@ impl CatalogueOwner {
         command: ShareCommand,
         offer_end: Instant,
     ) -> Result<ShareResponse, SafeError> {
-        if !matches!(self.purpose, RoutePurpose::ReadAll) {
+        if !self.purpose.repeating_read() {
             return self.owner.share_wire(command).await;
         }
         let expected = self.device.tunnel;
@@ -946,7 +1433,17 @@ impl CatalogueOwner {
                         result.map_err(|_|ControlFailure::Locked)?,
                 };
                 keys.stages.arm_endpoint().map_err(|_|ControlFailure::Locked)?;
-                let io_budget = if management.is_none() {
+                let launch = matches!(exact_owner.purpose, RoutePurpose::Workbench)
+                    && WorkbenchIntent::from_nonce(selection.selection_id) == WorkbenchIntent::Launch;
+                let history = matches!(exact_owner.purpose, RoutePurpose::Workbench)
+                    && WorkbenchIntent::from_nonce(selection.selection_id) == WorkbenchIntent::History;
+                let io_budget = if launch || history {
+                    security::workbench_launch::IDLE_BUDGET
+                } else if matches!(exact_owner.purpose, RoutePurpose::Workbench) && management.is_some() {
+                    transport::MAX_IO_BUDGET
+                } else if matches!(exact_owner.purpose, RoutePurpose::Workbench) {
+                    security::workbench_channel::IDLE_BUDGET
+                } else if management.is_none() {
                     catalogue_read_channel::READ_TRANSPORT_IDLE_BUDGET
                 } else {
                     Duration::from_secs(5)
@@ -955,6 +1452,10 @@ impl CatalogueOwner {
                     .map_err(|_|ControlFailure::Locked)?;
                 let served = match management {
                     Some(proof) => exact_owner.serve_rename(security::Unbound::new(stream), identity, proof, token).await.map_err(|_| ()),
+                    None if matches!(exact_owner.purpose, RoutePurpose::Projects) => exact_owner.serve_projects(security::Unbound::new(stream), identity, token).await.map_err(|_| ()),
+                    None if history => exact_owner.serve_workbench_history(security::Unbound::new(stream), identity, end.saturating_duration_since(Instant::now()), token).await.map_err(|_| ()),
+                    None if launch => exact_owner.serve_workbench_launch(security::Unbound::new(stream), identity, end.saturating_duration_since(Instant::now()), token).await.map_err(|_| ()),
+                    None if matches!(exact_owner.purpose, RoutePurpose::Workbench) => exact_owner.serve_workbench(security::Unbound::new(stream), identity, token).await.map_err(|_| ()),
                     None => exact_owner.serve_list(security::Unbound::new(stream), identity, token).await.map_err(|_| ()),
                 };
                 mux.request_close();
@@ -1099,6 +1600,15 @@ impl CatalogueOwner {
                 self.sign_packet(offer.signing_message_for(ListMode::Sessions))
                     .await?,
             ),
+            RoutePurpose::Projects | RoutePurpose::Workbench => {
+                let workspace = self.workspace_offer(&offer);
+                let message = if matches!(self.purpose, RoutePurpose::Workbench) {
+                    workspace.full_access_signing_bytes(offer.expires_unix_ms)
+                } else {
+                    workspace.signing_bytes(offer.expires_unix_ms)
+                };
+                workspace.envelope(offer.expires_unix_ms, self.sign_packet(message).await?)
+            }
             RoutePurpose::Manage => {
                 let management = self.management_offer(&offer);
                 management.envelope(
@@ -1130,6 +1640,437 @@ impl CatalogueOwner {
         }
     }
 
+    fn workspace_offer(
+        &self,
+        offer: &CatalogueOffer,
+    ) -> security::workspace_rendezvous::WorkspaceOffer {
+        security::workspace_rendezvous::WorkspaceOffer {
+            pair: security::workspace_read_channel::WorkspacePair {
+                host: self.pair.host,
+                phone: self.pair.client,
+            },
+            membership_binding: self.device.endpoint_binding,
+            tunnel: offer.tunnel,
+            offer: offer.offer,
+        }
+    }
+
+    async fn serve_workbench_history<S>(
+        self: Arc<Self>,
+        stream: security::Unbound<S>,
+        identity: security::LocalIdentity,
+        budget: Duration,
+        cancel: security::CancelToken,
+    ) -> Result<(), ReadError>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+    {
+        let _one = self.reading.try_lock().map_err(|_| ReadError::Denied)?;
+        let RouteSource::ReadAll(portfolio, _) = &self.retained else {
+            return Err(ReadError::Denied);
+        };
+        let pair = security::workspace_read_channel::WorkspacePair {
+            host: self.pair.host,
+            phone: self.pair.client,
+        };
+        let pin = security::PeerPin::new(
+            Role::Client,
+            P256Spki::new(&self.device.phone_endpoint_spki).map_err(|_| ReadError::Denied)?,
+        );
+        let reader = self.clone();
+        let audit = self.clone();
+        let scope = portfolio.clone();
+        security::workbench_history::serve(
+            stream,
+            identity,
+            pin,
+            pair,
+            budget,
+            cancel,
+            move || {
+                let audit = audit.clone();
+                async move {
+                    tokio::task::spawn_blocking(move || audit.check_current().is_ok())
+                        .await
+                        .unwrap_or(false)
+                }
+            },
+            move |request, cancel, end| async move {
+                let locator = reader
+                    .history_references
+                    .resolve(request.reference)
+                    .ok_or(ReadError::Denied)?;
+                let permit = CATALOGUE_SCAN_SLOT
+                    .try_acquire()
+                    .map_err(|_| ReadError::Preparing)?;
+                tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    let current = || {
+                        if cancel.is_cancelled() || security::owner_clock::Instant::now() >= end {
+                            return Err(locked());
+                        }
+                        reader.check_current()
+                    };
+                    reader
+                        .owner
+                        .runtime
+                        .read_workbench_history_page(
+                            &reader.owner.caller,
+                            &scope,
+                            locator,
+                            reader
+                                .next_inventory_epoch()
+                                .map_err(|_| ReadError::Denied)?,
+                            request.offset,
+                            None,
+                            current,
+                        )
+                        .map_err(|_| ReadError::Denied)
+                })
+                .await
+                .map_err(|_| ReadError::Denied)?
+            },
+        )
+        .await
+    }
+
+    async fn serve_workbench_launch<S>(
+        self: Arc<Self>,
+        stream: security::Unbound<S>,
+        identity: security::LocalIdentity,
+        budget: Duration,
+        cancel: security::CancelToken,
+    ) -> Result<(), ReadError>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+    {
+        use security::workbench_launch::LaunchResult;
+        let _one = self.reading.try_lock().map_err(|_| ReadError::Denied)?;
+        let RouteSource::ReadAll(portfolio, _) = &self.retained else {
+            return Err(ReadError::Denied);
+        };
+        let pair = security::workspace_read_channel::WorkspacePair {
+            host: self.pair.host,
+            phone: self.pair.client,
+        };
+        let pin = security::PeerPin::new(
+            Role::Client,
+            P256Spki::new(&self.device.phone_endpoint_spki).map_err(|_| ReadError::Denied)?,
+        );
+        let targets = Arc::new(parking_lot::Mutex::new(std::collections::BTreeMap::new()));
+        let inventory = targets.clone();
+        let listing = self.clone();
+        let audit = self.clone();
+        let launcher = self.clone();
+        let read_scope = portfolio.clone();
+        let launch_scope = portfolio.clone();
+        let stop = cancel.clone();
+        let receipt = security::workbench_launch::serve(
+            stream,
+            identity,
+            pin,
+            pair,
+            budget,
+            cancel,
+            move || {
+                let audit = audit.clone();
+                async move {
+                    tokio::task::spawn_blocking(move || audit.check_current().is_ok())
+                        .await
+                        .unwrap_or(false)
+                }
+            },
+            move || async move {
+                tokio::task::spawn_blocking(move || {
+                    let rows = listing
+                        .owner
+                        .runtime
+                        .workbench_launch_choices(&listing.owner.caller, &read_scope, &|| {
+                            listing.check_current()
+                        })
+                        .map_err(|_| ReadError::Denied)?;
+                    let mut map = inventory.lock();
+                    let mut choices = Vec::new();
+                    for target in rows {
+                        let choice = target.choice.clone();
+                        if map.insert(choice.reference, target).is_some() {
+                            return Err(ReadError::Denied);
+                        }
+                        choices.push(choice);
+                    }
+                    Ok(choices)
+                })
+                .await
+                .map_err(|_| ReadError::Denied)?
+            },
+            move |reference, cancel, end| async move {
+                let selected = targets.lock().remove(&reference);
+                let Some(selected) = selected else {
+                    return LaunchResult::Denied;
+                };
+                tokio::task::spawn_blocking(move || {
+                    let check = || {
+                        if cancel.is_cancelled() || security::owner_clock::Instant::now() >= end {
+                            return Err(locked());
+                        }
+                        launcher.check_current()
+                    };
+                    launcher.owner.runtime.launch_workbench_session(
+                        &launcher.owner.caller,
+                        &launch_scope,
+                        selected,
+                        &check,
+                        &|run| {
+                            check().is_ok()
+                                && launcher.reserve_terminal(run, reference, None).is_ok()
+                        },
+                    )
+                })
+                .await
+                .unwrap_or(LaunchResult::Unknown)
+            },
+        )
+        .await?;
+        if let Some(reference) = receipt.filter(|_| !stop.is_cancelled()) {
+            if let Some(reserved) = self.terminal_reservation.lock().as_mut() {
+                if reserved.offer == reference {
+                    reserved.confirmed = true;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn serve_workbench<S>(
+        self: Arc<Self>,
+        stream: security::Unbound<S>,
+        identity: security::LocalIdentity,
+        cancel: security::CancelToken,
+    ) -> Result<(), ReadError>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+    {
+        let _one = self.reading.try_lock().map_err(|_| ReadError::Denied)?;
+        let RouteSource::ReadAll(portfolio, _) = &self.retained else {
+            return Err(ReadError::Denied);
+        };
+        let pair = security::workspace_read_channel::WorkspacePair {
+            host: self.pair.host,
+            phone: self.pair.client,
+        };
+        let pin = security::PeerPin::new(
+            Role::Client,
+            P256Spki::new(&self.device.phone_endpoint_spki).map_err(|_| ReadError::Denied)?,
+        );
+        let audit = self.clone();
+        let project_reader = self.clone();
+        let project_portfolio = portfolio.clone();
+        let session_reader = self.clone();
+        let served_snapshot = Arc::new(std::sync::OnceLock::new());
+        let verify_snapshot = served_snapshot.clone();
+        security::workbench_channel::serve(
+            stream,
+            identity,
+            pin,
+            pair,
+            cancel.clone(),
+            move |seen| {
+                let audit = audit.clone();
+                let verify_snapshot = verify_snapshot.clone();
+                async move {
+                    if seen != pair {
+                        return false;
+                    }
+                    tokio::task::spawn_blocking(move || {
+                        if audit.check_current().is_err() {
+                            return false;
+                        }
+                        let RouteSource::ReadAll(portfolio, snapshot) = &audit.retained else {
+                            return false;
+                        };
+                        audit
+                            .owner
+                            .runtime
+                            .check_owner_catalogue_sources(&audit.owner.caller, portfolio)
+                            .is_ok()
+                            && verify_snapshot
+                                .get()
+                                .is_none_or(|stamp| snapshot.is_current(*stamp))
+                    })
+                    .await
+                    .unwrap_or(false)
+                }
+            },
+            move || async move {
+                tokio::task::spawn_blocking(move || {
+                    project_reader
+                        .owner
+                        .runtime
+                        .build_owner_workspace_display(
+                            &project_reader.owner.caller,
+                            &project_portfolio,
+                            || project_reader.check_current(),
+                        )
+                        .map_err(|_| ReadError::Denied)
+                })
+                .await
+                .map_err(|_| ReadError::Denied)?
+            },
+            move |mode| async move {
+                if mode == ListMode::Sessions {
+                    return tokio::task::spawn_blocking(move || {
+                        session_reader
+                            .check_current()
+                            .map_err(|_| ReadError::Denied)?;
+                        let RouteSource::ReadAll(_, snapshot) = &session_reader.retained else {
+                            return Err(ReadError::Denied);
+                        };
+                        let (stamp, rows) =
+                            snapshot.read_versioned().ok_or(ReadError::Preparing)?;
+                        session_reader.references.prune();
+                        session_reader.history_references.prune();
+                        let listed = rows
+                            .iter()
+                            .map(|row| {
+                                let mut view = security::workbench_channel::WorkbenchSession::from(
+                                    row.display.clone(),
+                                );
+                                view.provider = row.provider;
+                                view.project_label = row.project_label.clone();
+                                view.activity_ms = row.activity_ms;
+                                let actionable = row.live_locator.or_else(|| {
+                                    (row.display.lifecycle
+                                        == security::session_catalogue::DisplayLifecycle::Closed)
+                                        .then_some(row.history_locator)
+                                });
+                                view.reference = actionable.and_then(|locator| {
+                                    session_reader.references.register(locator)
+                                });
+                                view.history_reference = session_reader
+                                    .history_references
+                                    .register(row.history_locator);
+                                view
+                            })
+                            .collect();
+                        session_reader
+                            .check_current()
+                            .map_err(|_| ReadError::Denied)?;
+                        if !snapshot.is_current(stamp) {
+                            return Err(ReadError::Preparing);
+                        }
+                        served_snapshot.set(stamp).map_err(|_| ReadError::Denied)?;
+                        Ok(listed)
+                    })
+                    .await
+                    .map_err(|_| ReadError::Denied)?;
+                }
+                let permit = CATALOGUE_SCAN_SLOT
+                    .try_acquire()
+                    .map_err(|_| ReadError::Preparing)?;
+                tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    let RouteSource::ReadAll(portfolio, _) = &session_reader.retained else {
+                        return Err(ReadError::Denied);
+                    };
+                    let current = || {
+                        if cancel.is_cancelled() {
+                            return Err(locked());
+                        }
+                        session_reader.check_current()
+                    };
+                    let rows = session_reader
+                        .owner
+                        .runtime
+                        .build_owner_catalogue_for(
+                            &session_reader.owner.caller,
+                            portfolio,
+                            session_reader
+                                .next_inventory_epoch()
+                                .map_err(|_| ReadError::Denied)?,
+                            mode,
+                            current,
+                            &|| cancel.is_cancelled(),
+                        )
+                        .map_err(|_| ReadError::Denied)?;
+                    session_reader.history_references.prune();
+                    Ok(rows
+                        .into_iter()
+                        .map(|row| {
+                            let mut view =
+                                security::workbench_channel::WorkbenchSession::from(row.display);
+                            view.provider = row.provider;
+                            view.project_label = row.project_label;
+                            view.activity_ms = row.activity_ms;
+                            view.history_reference = session_reader
+                                .history_references
+                                .register(row.history_locator);
+                            view
+                        })
+                        .collect())
+                })
+                .await
+                .map_err(|_| ReadError::Denied)?
+            },
+        )
+        .await
+    }
+
+    async fn serve_projects<S>(
+        self: Arc<Self>,
+        stream: security::Unbound<S>,
+        identity: security::LocalIdentity,
+        cancel: security::CancelToken,
+    ) -> Result<(), ReadError>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+    {
+        let RouteSource::Projects(portfolio) = &self.retained else {
+            return Err(ReadError::Denied);
+        };
+        let _one = self.reading.try_lock().map_err(|_| ReadError::Denied)?;
+        let phone =
+            P256Spki::new(&self.device.phone_endpoint_spki).map_err(|_| ReadError::Denied)?;
+        let pair = security::workspace_read_channel::WorkspacePair {
+            host: self.pair.host,
+            phone: self.pair.client,
+        };
+        let portfolio = portfolio.clone();
+        let audit = self.clone();
+        let source = self.clone();
+        security::workspace_read_channel::serve(
+            stream,
+            identity,
+            security::PeerPin::new(Role::Client, phone),
+            pair,
+            cancel,
+            move |seen| {
+                let audit = audit.clone();
+                async move {
+                    if seen != pair {
+                        return false;
+                    }
+                    tokio::task::spawn_blocking(move || audit.check_current().is_ok())
+                        .await
+                        .unwrap_or(false)
+                }
+            },
+            move || async move {
+                tokio::task::spawn_blocking(move || {
+                    source
+                        .owner
+                        .runtime
+                        .build_owner_workspace_display(&source.owner.caller, &portfolio, || {
+                            source.check_current()
+                        })
+                        .map_err(|_| ReadError::Denied)
+                })
+                .await
+                .map_err(|_| ReadError::Denied)?
+            },
+        )
+        .await
+    }
+
     async fn sign_ready(
         self: &Arc<Self>,
         offer: &SignedCatalogueOffer,
@@ -1144,6 +2085,55 @@ impl CatalogueOwner {
             || selected.selection_id == [0; 16]
         {
             return Err(locked());
+        }
+        if matches!(
+            self.purpose,
+            RoutePurpose::Projects | RoutePurpose::Workbench
+        ) {
+            let expiry = offer.offer.expires_unix_ms;
+            let projects = self.workspace_offer(&offer.offer);
+            let selection = projects.select(offer.digest, selected.selection_id);
+            let wire = security::workspace_rendezvous::readiness_envelope(
+                expiry,
+                self.sign_packet(if matches!(self.purpose, RoutePurpose::Workbench) {
+                    selection.full_access_signing_bytes(expiry)
+                } else {
+                    selection.signing_bytes(expiry)
+                })
+                .await?,
+            );
+            if expiry <= unix_millis()? {
+                return Err(locked());
+            }
+            let management = if matches!(self.purpose, RoutePurpose::Workbench)
+                && WorkbenchIntent::from_nonce(selected.selection_id) == WorkbenchIntent::Manage
+            {
+                let host =
+                    P256Spki::new(&self.owner.profile.endpoint_spki()).map_err(|_| locked())?;
+                let now = unix_millis()?;
+                let proof = security::workspace_rendezvous::verify_workbench_offer(
+                    &host,
+                    self.pair.client,
+                    self.device.endpoint_binding,
+                    selected.tunnel,
+                    offer.digest,
+                    &offer.wire,
+                    now,
+                )
+                .and_then(|advert| advert.verify_selection(selected.selection_id, &wire, now))
+                .map_err(|_| locked())?;
+                Some(
+                    VerifiedManagementRoute::from_workbench(proof, selected.tunnel)
+                        .map_err(|_| locked())?,
+                )
+            } else {
+                None
+            };
+            return Ok(ReadySelection {
+                wire,
+                management,
+                expires_unix_ms: expiry,
+            });
         }
         if matches!(self.purpose, RoutePurpose::Manage) {
             let expiry = offer.offer.expires_unix_ms;
@@ -1205,16 +2195,21 @@ impl CatalogueOwner {
     {
         use crate::cli::native_runtime::ManagementRenameAdmission;
         use cc_desk_remote_security::session_management_channel::ChannelError::Denied;
-        let RouteSource::Manage(portfolio) = &self.retained else {
-            return Err(Denied);
+        let portfolio = match (&self.retained, self.purpose) {
+            (RouteSource::Manage(p), RoutePurpose::Manage)
+            | (RouteSource::ReadAll(p, _), RoutePurpose::Workbench) => p,
+            _ => return Err(Denied),
         };
         let _one = self.reading.try_lock().map_err(|_| Denied)?;
         let [inventory_epoch, prepare_epoch, commit_epoch] =
             next_management_epochs(&self.epoch).ok_or(Denied)?;
         let phone = P256Spki::new(&self.device.phone_endpoint_spki).map_err(|_| Denied)?;
         let current = self.clone();
+        let reserve = self.clone();
         let window = self.desktop_window.clone();
-        self.owner
+        let stop = cancel.clone();
+        let result = self
+            .owner
             .runtime
             .serve_management_rename(
                 stream,
@@ -1228,6 +2223,15 @@ impl CatalogueOwner {
                     inventory_epoch,
                     prepare_epoch,
                     commit_epoch,
+                    workbench_references: matches!(self.purpose, RoutePurpose::Workbench)
+                        .then(|| self.references.clone()),
+                    reserve_controller: if matches!(self.purpose, RoutePurpose::Workbench) {
+                        Some(Arc::new(move |run, offer, locator| {
+                            reserve.reserve_terminal(run, offer, Some(locator))
+                        }))
+                    } else {
+                        None
+                    },
                     claude_archive_changed: Arc::new(move || {
                         // 不发送会话或路径；桌面通过原有只读命令重新加载。
                         let _ = window.emit_to(
@@ -1242,7 +2246,14 @@ impl CatalogueOwner {
                     }),
                 },
             )
-            .await
+            .await;
+        if matches!(self.purpose, RoutePurpose::Workbench) && result.is_ok() && !stop.is_cancelled()
+        {
+            if let Some(reservation) = self.terminal_reservation.lock().as_mut() {
+                reservation.confirmed = true;
+            }
+        }
+        result
     }
 
     pub(super) fn pair(&self) -> CataloguePair {
@@ -1255,9 +2266,15 @@ impl CatalogueOwner {
         if self.lifetime.is_revoked() {
             return Err(locked());
         }
-        self.owner
-            .check_catalogue_device(&self.device, self.window)?;
-        if let RouteSource::ReadAll(portfolio, _) | RouteSource::Manage(portfolio) = &self.retained
+        if matches!(self.purpose, RoutePurpose::Workbench) {
+            self.owner.check_full_device(&self.device)?;
+        } else {
+            self.owner
+                .check_catalogue_device(&self.device, self.window)?;
+        }
+        if let RouteSource::ReadAll(portfolio, _)
+        | RouteSource::Manage(portfolio)
+        | RouteSource::Projects(portfolio) = &self.retained
         {
             self.owner
                 .runtime
@@ -1437,7 +2454,10 @@ impl CatalogueOwner {
         if !matches!(self.purpose, RoutePurpose::Read(allowed) if allowed == mode)
             && !matches!(
                 (self.purpose, mode),
-                (RoutePurpose::ReadAll, ListMode::Sessions)
+                (
+                    RoutePurpose::ReadAll | RoutePurpose::Workbench,
+                    ListMode::Sessions
+                )
             )
         {
             return Err(ReadError::Denied);
@@ -1460,7 +2480,7 @@ impl CatalogueOwner {
                     let Some((stamp, rows)) = snapshot.read_versioned() else {
                         return Err(ReadError::Preparing);
                     };
-                    let rows = rows.to_vec();
+                    let rows = rows.iter().map(|row| row.display.clone()).collect();
                     self.check_current().map_err(|_| ReadError::Denied)?;
                     if !snapshot.is_current(stamp) {
                         return Err(ReadError::Preparing);
@@ -1468,7 +2488,7 @@ impl CatalogueOwner {
                     served_snapshot.set(stamp).map_err(|_| ReadError::Denied)?;
                     Ok(rows)
                 }
-                RouteSource::Manage(_) => Err(ReadError::Denied),
+                RouteSource::Manage(_) | RouteSource::Projects(_) => Err(ReadError::Denied),
             }
         })
         .await
@@ -1642,6 +2662,7 @@ mod tests {
             phone_id: [6; 16],
             endpoint_binding: [7; 32],
             state: DeviceState::Confirmed,
+            full_access_recorded: false,
         };
         let mut target = DeviceTarget {
             tunnel: hex(&device.tunnel),

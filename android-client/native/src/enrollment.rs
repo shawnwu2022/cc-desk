@@ -628,6 +628,15 @@ pub(crate) fn test_pinned_catalogue_membership(
     spki: [u8; 91],
     phone_spki: [u8; 91],
 ) -> RestoredMembership {
+    test_pinned_catalogue_membership_on_tunnel(spki, phone_spki, [5; 16])
+}
+
+#[cfg(test)]
+pub(crate) fn test_pinned_catalogue_membership_on_tunnel(
+    spki: [u8; 91],
+    phone_spki: [u8; 91],
+    tunnel: [u8; 16],
+) -> RestoredMembership {
     let pin = P256Spki::new(&spki).unwrap();
     RestoredMembership(VerifiedEnrollment {
         host_endpoint: pin.clone(),
@@ -645,7 +654,7 @@ pub(crate) fn test_pinned_catalogue_membership(
             invite_id: [2; 16],
             request_id: [3; 16],
             phone_id: [4; 16],
-            tunnel: [5; 16],
+            tunnel,
             endpoint_binding: [6; 32],
             principal: [7; 32],
             host_key_epoch: 1,

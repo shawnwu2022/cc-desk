@@ -112,7 +112,9 @@ pub fn start_verified_observer(
     if !validate_profile(&profile) {
         return Err(StartError::UnapprovedProfile);
     }
-    start_attempt(move |runtime, owner, stop| runtime.block_on(observe(profile, owner, stop)))
+    start_attempt(move |runtime, owner, stop| {
+        runtime.block_on(observe(profile, owner, stop, false))
+    })
 }
 
 #[cfg(target_os = "android")]
@@ -122,6 +124,18 @@ pub fn start_android_observer(
     approval: enrollment::DurablyAcceptedEnrollment,
     address: std::net::SocketAddr,
     state: cc_desk_remote_security::ClientGrantState,
+) -> Result<ObserverHandle, StartError> {
+    start_android_observer_with_dialogue(env, facade, approval, address, state, false)
+}
+
+#[cfg(target_os = "android")]
+fn start_android_observer_with_dialogue(
+    env: &jni::JNIEnv<'_>,
+    facade: &jni::objects::JObject<'_>,
+    approval: enrollment::DurablyAcceptedEnrollment,
+    address: std::net::SocketAddr,
+    state: cc_desk_remote_security::ClientGrantState,
+    dialogue: bool,
 ) -> Result<ObserverHandle, StartError> {
     if approval.scope().is_none() {
         return Err(StartError::NoAuthorizedScope);
@@ -161,7 +175,7 @@ pub fn start_android_observer(
         };
         let closed = match approval.into_profile(address, keys, state, now) {
             Ok(profile) if validate_profile(&profile) => {
-                runtime.block_on(observe(profile, owner.clone(), stop))
+                runtime.block_on(observe(profile, owner.clone(), stop, dialogue))
             }
             _ => {
                 finish(&owner, true);
@@ -313,6 +327,7 @@ async fn observe(
     profile: NativeProfile,
     state: Arc<AttemptState>,
     mut rx: watch::Receiver<bool>,
+    dialogue: bool,
 ) -> bool {
     let role = profile.grant.role;
     let connected = if role == ClientRole::Controller {
@@ -332,7 +347,7 @@ async fn observe(
         return client.retire().await.is_ok();
     }
     if role == ClientRole::Controller {
-        let control = Arc::new(controller::Control::new());
+        let control = Arc::new(controller::Control::new(dialogue));
         let ready = (|| {
             let mut phase = state.phase.lock().ok()?;
             if *state.stop.borrow() {

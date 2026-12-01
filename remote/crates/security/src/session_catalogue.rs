@@ -36,6 +36,9 @@ pub struct SourceRow {
     pub archive: ArchiveEvidence,
     pub lifecycle: DisplayLifecycle,
     pub title: String,
+    pub project_label: Option<String>,
+    pub provider: Option<crate::workspace_display::WorkspaceProvider>,
+    pub activity_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -43,6 +46,24 @@ pub struct SourceRow {
 pub struct DisplayRow {
     pub lifecycle: DisplayLifecycle,
     pub title: String,
+}
+
+/// Desktop-only locator. It is not a capability and is never serialized.
+/// A controller must re-resolve the original owned run and check device authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LiveCatalogueLocator {
+    pub source: OpaqueKey,
+    pub physical: OpaqueKey,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetainedCatalogueRow {
+    pub display: DisplayRow,
+    pub live_locator: Option<LiveCatalogueLocator>,
+    pub history_locator: LiveCatalogueLocator,
+    pub project_label: Option<String>,
+    pub provider: Option<crate::workspace_display::WorkspaceProvider>,
+    pub activity_ms: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +103,41 @@ impl OrdinaryPortfolio {
         }
         list(ListMode::Sessions, &self.admitted, &self.rows)
     }
+
+    pub fn finish_retained(self) -> Result<Vec<RetainedCatalogueRow>, CatalogueError> {
+        self.finish_retained_for(ListMode::Sessions)
+    }
+
+    pub fn finish_retained_for(
+        self,
+        mode: ListMode,
+    ) -> Result<Vec<RetainedCatalogueRow>, CatalogueError> {
+        if self.overflowed {
+            return Err(CatalogueError::ReadBudget);
+        }
+        let mut rows = project_rows(mode, &self.admitted, &self.rows, |row| {
+            RetainedCatalogueRow {
+                display: display(row),
+                project_label: row.project_label.clone(),
+                provider: row.provider,
+                activity_ms: row.activity_ms,
+                history_locator: LiveCatalogueLocator {
+                    source: row.source,
+                    physical: row.physical,
+                },
+                live_locator: (row.lifecycle == DisplayLifecycle::Open).then_some(
+                    LiveCatalogueLocator {
+                        source: row.source,
+                        physical: row.physical,
+                    },
+                ),
+            }
+        })?;
+        // Current workbench is recent-first only when the provider recorded an
+        // activity time. Old list protocol still uses its prior order.
+        rows.sort_by(|a, b| b.activity_ms.cmp(&a.activity_ms));
+        Ok(rows)
+    }
 }
 
 /// A caller supplies fresh rows and source keys already admitted for the
@@ -92,6 +148,22 @@ pub fn list(
     admitted_sources: &BTreeSet<OpaqueKey>,
     rows: &[SourceRow],
 ) -> Result<Vec<DisplayRow>, CatalogueError> {
+    project_rows(mode, admitted_sources, rows, display)
+}
+
+fn display(row: &SourceRow) -> DisplayRow {
+    DisplayRow {
+        lifecycle: row.lifecycle,
+        title: row.title.clone(),
+    }
+}
+
+fn project_rows<T>(
+    mode: ListMode,
+    admitted_sources: &BTreeSet<OpaqueKey>,
+    rows: &[SourceRow],
+    project: impl FnMut(&SourceRow) -> T,
+) -> Result<Vec<T>, CatalogueError> {
     if rows.len() > MAX_CATALOGUE_CANDIDATES {
         return Err(CatalogueError::ReadBudget);
     }
@@ -117,10 +189,7 @@ pub fn list(
         // An apparently live archived row is contradictory.
         .filter(|row| mode != ListMode::Archived || row.lifecycle != DisplayLifecycle::Open)
         .filter(|row| title_safe(&row.title))
-        .map(|row| DisplayRow {
-            lifecycle: row.lifecycle,
-            title: row.title.clone(),
-        })
+        .map(project)
         .collect())
 }
 
@@ -153,7 +222,36 @@ mod tests {
             archive,
             lifecycle,
             title: title.into(),
+            project_label: None,
+            provider: None,
+            activity_ms: None,
         }
+    }
+
+    #[test]
+    fn workbench_recent_order_preserves_metadata_without_altering_legacy_wire() {
+        use crate::workspace_display::WorkspaceProvider;
+        use ArchiveEvidence::NotArchived;
+        use DisplayLifecycle::History;
+        let mut first = item(1, 1, NotArchived, History, "old");
+        let mut fresh = item(1, 2, NotArchived, History, "new");
+        first.activity_ms = Some(1);
+        fresh.activity_ms = Some(2);
+        fresh.provider = Some(WorkspaceProvider::Codex);
+        fresh.project_label = Some("Example".into());
+        let rows = [first, fresh];
+        let legacy = list(ListMode::Sessions, &BTreeSet::from([[1; 32]]), &rows).unwrap();
+        assert_eq!(legacy[0].title, "old");
+        assert_eq!(
+            serde_json::to_value(&legacy[1]).unwrap(),
+            serde_json::json!({"title":"new", "lifecycle":"history"})
+        );
+        let mut scope = OrdinaryPortfolio::default();
+        scope.push([1; 32], rows.to_vec()).unwrap();
+        let recent = scope.finish_retained().unwrap();
+        assert_eq!(recent[0].display.title, "new");
+        assert_eq!(recent[0].provider, Some(WorkspaceProvider::Codex));
+        assert_eq!(recent[0].project_label.as_deref(), Some("Example"));
     }
 
     #[test]
@@ -181,6 +279,55 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn retained_catalogue_preserves_exact_live_identity_without_treating_shared_titles_as_ids() {
+        use ArchiveEvidence::*;
+        use DisplayLifecycle::*;
+        let mut inventory = OrdinaryPortfolio::default();
+        inventory
+            .push(
+                [1; 32],
+                vec![
+                    item(1, 1, NotArchived, Open, "Same title"),
+                    item(1, 2, NotArchived, Open, "Same title"),
+                    item(1, 3, NotArchived, Closed, "Closed"),
+                    item(1, 4, NotArchived, History, "History"),
+                    item(1, 5, NotArchived, Open, "Ambiguous"),
+                    item(1, 6, Archived, Open, "Archived"),
+                    item(2, 8, NotArchived, Open, "Outside scope"),
+                ],
+            )
+            .unwrap();
+        inventory
+            .push([2; 32], vec![item(2, 5, Unknown, History, "Conflict")])
+            .unwrap();
+        let shown = inventory.finish_retained().unwrap();
+        assert_eq!(shown.len(), 4);
+        assert_eq!(shown[0].display.title, shown[1].display.title);
+        assert_eq!(
+            shown[0].live_locator,
+            Some(LiveCatalogueLocator {
+                source: [1; 32],
+                physical: [1; 32]
+            })
+        );
+        assert_eq!(
+            shown[1].live_locator,
+            Some(LiveCatalogueLocator {
+                source: [1; 32],
+                physical: [2; 32]
+            })
+        );
+        assert_eq!(shown[2].live_locator, None);
+        assert_eq!(shown[3].live_locator, None);
+        // The old client representation retains only display data and grants no action.
+        let wire = serde_json::to_value(&shown[0].display).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({"lifecycle":"open","title":"Same title"})
+        );
     }
 
     #[test]

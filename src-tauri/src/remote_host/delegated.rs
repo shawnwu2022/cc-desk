@@ -239,7 +239,7 @@ impl DelegatedSession {
                 )
             });
             let worker = tauri::async_runtime::spawn(async move {
-                let result = original.pump_peer_gated(channel, request_gate).await;
+                let result = original.pump_peer_gated(channel, request_gate, None).await;
                 #[cfg(test)]
                 if let Some((entered, release)) = retirement_hook {
                     let _ = entered.send(());

@@ -983,17 +983,152 @@ impl ProjectionService {
         check_pair: impl Fn() -> Result<(), SafeError>,
         background_cancelled: Option<&dyn Fn() -> bool>,
     ) -> Result<Vec<cc_desk_remote_security::session_catalogue::SourceRow>, SafeError> {
-        Ok(self
-            .read_remote_history_with_lane(
-                caller,
-                retained,
-                epoch,
-                check_pair,
-                background_cancelled,
-            )?
+        use cc_desk_remote_security::workspace_display::{ProjectDisplayAlias, WorkspaceProvider};
+        let rows = self.read_remote_history_with_lane(
+            caller,
+            retained,
+            epoch,
+            &check_pair,
+            background_cancelled,
+        )?;
+        let document = self.launch.repository().read()?;
+        let provider = match retained.source().cli {
+            CliKind::Claude => WorkspaceProvider::Claude,
+            CliKind::Codex => WorkspaceProvider::Codex,
+            CliKind::Opencode => WorkspaceProvider::OpenCode,
+            _ => return Err(error("REMOTE_CATALOGUE_SOURCE_UNAVAILABLE")),
+        };
+        let projected = rows
             .into_iter()
-            .map(|row| row.display)
-            .collect())
+            .map(|mut row| {
+                row.display.provider = Some(provider);
+                row.display.project_label = document
+                    .registered_projects
+                    .get(&row.project)
+                    .filter(|registered| {
+                        registered.host_id == "local"
+                            && !matches!(registered.hidden, Override::Set(true))
+                    })
+                    .and_then(|registered| match &registered.alias {
+                        Override::Set(alias) => ProjectDisplayAlias::from_explicit(alias),
+                        _ => None,
+                    })
+                    .map(|label| label.as_str().to_owned());
+                row.display
+            })
+            .collect();
+        check_pair()?;
+        Ok(projected)
+    }
+
+    #[cfg(all(windows, feature = "remote-observer"))]
+    pub(crate) fn read_workbench_transcript(
+        &self,
+        caller: &CallerIdentity,
+        retained: &super::catalogue_history_source::RetainedHistory,
+        physical: [u8; 32],
+        epoch: crate::cli::types::WireU64,
+        offset: u32,
+        expected_run: Option<&crate::cli::run_registry::RunKey>,
+        check_pair: impl Fn() -> Result<(), SafeError>,
+    ) -> Result<(Vec<(bool, String, bool)>, bool), SafeError> {
+        use super::wire::{ProjectionState, ResourceKind};
+        let resolve = || {
+            let rows = self.read_remote_scoped_history(caller, retained, epoch, &check_pair)?;
+            let mut found = rows.into_iter().filter(|row| {
+                row.display.source == retained.key() && row.display.physical == physical
+            });
+            let row = found
+                .next()
+                .ok_or_else(|| error("REMOTE_HISTORY_SELECTION_EXPIRED"))?;
+            if found.next().is_some() {
+                return Err(error("REMOTE_HISTORY_SELECTION_EXPIRED"));
+            }
+            let document = self.launch.repository().read()?;
+            let project = document
+                .registered_projects
+                .get(&row.project)
+                .ok_or_else(|| error("REMOTE_HISTORY_SELECTION_EXPIRED"))?;
+            if project.host_id != "local" || matches!(project.hidden, Override::Set(true)) {
+                return Err(error("REMOTE_HISTORY_SELECTION_EXPIRED"));
+            }
+            let (root, _) = admit_project(project)?;
+            if row
+                .observed_project_root
+                .as_deref()
+                .is_some_and(|observed| observed != root.key())
+            {
+                return Err(error("REMOTE_HISTORY_SELECTION_EXPIRED"));
+            }
+            if let Some(expected) = expected_run {
+                use crate::cli::run_registry::LaunchPhase;
+                use cc_desk_remote_security::session_catalogue::ArchiveEvidence;
+                if row.display.archive != ArchiveEvidence::NotArchived {
+                    return Err(error("REMOTE_HISTORY_SELECTION_EXPIRED"));
+                }
+                let source = retained.source();
+                let native = management_rename::native_identity(source, &row.native_id)?;
+                let original = self.launch.registry().resolve_original_management_run(
+                    caller,
+                    &source.profile_id,
+                    source.profile_revision,
+                    &source.source_root_key,
+                    root.key(),
+                    &native,
+                )?;
+                if &original.run != expected || original.phase != LaunchPhase::Running {
+                    return Err(error("REMOTE_HISTORY_SELECTION_EXPIRED"));
+                }
+                root.current().map_err(error)?;
+            }
+            Ok((
+                row.native_id,
+                row.session_key,
+                row.project,
+                root.key().to_owned(),
+                row.display.archive,
+            ))
+        };
+        use cc_desk_remote_security::workbench_history::{MAX_OFFSET, PAGE_SIZE};
+        if offset > MAX_OFFSET
+            || offset % PAGE_SIZE != 0
+            || (expected_run.is_some() && retained.source().cli == CliKind::Opencode)
+        {
+            // Windows OpenCode history opens a private SQLite snapshot. Its
+            // bulk copy is suitable for an explicit history read, not live polling.
+            return Err(error("REMOTE_HISTORY_SELECTION_EXPIRED"));
+        }
+        check_pair()?;
+        let before = resolve()?;
+        let request = ReadRequest {
+            source: retained.source().clone(),
+            resource_kind: ResourceKind::Messages,
+            request_epoch: epoch,
+            query: None,
+            session_id: Some(before.0.clone()),
+            limit: PAGE_SIZE as u16,
+            offset,
+        };
+        self.check_retained_remote_catalogue(caller, retained)?;
+        check_pair()?;
+        let page = self.registry.read(&owner(caller), &request)?;
+        if page.state != ProjectionState::Ready
+            || page.source != request.source
+            || page.resource_kind != request.resource_kind
+            || page.request_epoch != request.request_epoch
+            || page.items.len() > usize::from(request.limit)
+            || (page.has_more && page.items.len() != usize::from(request.limit))
+            || page.history_metadata_incomplete == Some(true)
+            || !page.history_read_failures.is_empty()
+        {
+            return Err(error("REMOTE_HISTORY_SOURCE_CHANGED"));
+        }
+        let messages = workbench_messages(page.items, &before.0, &before.1)?;
+        if resolve()? != before {
+            return Err(error("REMOTE_HISTORY_SELECTION_EXPIRED"));
+        }
+        check_pair()?;
+        Ok((messages, page.has_more))
     }
 
     #[cfg(all(windows, feature = "remote-observer"))]
@@ -1067,6 +1202,99 @@ impl ProjectionService {
         self.launch.registry().check_caller(caller)
     }
 }
+#[cfg(all(windows, feature = "remote-observer"))]
+fn workbench_messages(
+    items: Vec<super::wire::ResourceItem>,
+    native_id: &str,
+    verified_key: &str,
+) -> Result<Vec<(bool, String, bool)>, SafeError> {
+    use super::wire::ResourceItem;
+    let mut messages = Vec::new();
+    for item in items {
+        let ResourceItem::Message {
+            session_key,
+            native_session_id,
+            role,
+            text,
+            truncated,
+        } = item
+        else {
+            return Err(error("REMOTE_HISTORY_SOURCE_CHANGED"));
+        };
+        if session_key != verified_key || native_session_id != native_id {
+            return Err(error("REMOTE_HISTORY_SOURCE_CHANGED"));
+        }
+        let assistant = match role.as_str() {
+            "user" => false,
+            "assistant" => true,
+            _ => continue,
+        };
+        if !assistant
+            && ["<local-command-caveat>", "<local-command-stdout>"]
+                .iter()
+                .any(|prefix| text.trim_start().starts_with(prefix))
+        {
+            continue;
+        }
+        let mut end = text.len().min(4096);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        messages.push((
+            assistant,
+            text[..end]
+                .chars()
+                .filter(|&c| !c.is_control() || matches!(c, '\n' | '\t'))
+                .collect(),
+            truncated || end < text.len(),
+        ));
+    }
+    Ok(messages)
+}
+
+#[cfg(all(test, windows, feature = "remote-observer"))]
+#[test]
+fn workbench_history_checks_all_exact_ids_before_return_and_drops_non_conversation_records() {
+    use super::wire::ResourceItem;
+    let item = |id: &str, key: &str, role: &str, text: &str| ResourceItem::Message {
+        session_key: key.into(),
+        native_session_id: id.into(),
+        role: role.into(),
+        text: text.into(),
+        truncated: false,
+    };
+    let main = "original";
+    let key = "verified-owner-session-key";
+    let text = format!("{}!", "\u{1f31f}".repeat(1025));
+    let rows = workbench_messages(
+        vec![
+            item(main, key, "user", "Hello\n\u{1b}there"),
+            item(
+                main,
+                key,
+                "user",
+                " <local-command-stdout>private local result",
+            ),
+            item(main, key, "tool", "never transmitted"),
+            item(main, key, "assistant", &text),
+        ],
+        main,
+        key,
+    )
+    .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], (false, "Hello\nthere".into(), false));
+    assert_eq!(rows[1].1.len(), 4096);
+    assert!(rows[1].0 && rows[1].2);
+    for (bad_id, bad_key) in [("wrong", key), (main, "different-profile")] {
+        let mixed = vec![
+            item(main, key, "user", "visible"),
+            item(bad_id, bad_key, "assistant", "deny"),
+        ];
+        assert!(workbench_messages(mixed, main, key).is_err());
+    }
+}
+
 fn owner(caller: &CallerIdentity) -> Owner {
     Owner {
         instance: caller.instance_id.clone(),

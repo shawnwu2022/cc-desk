@@ -208,6 +208,21 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Set up Python for pinned NSIS staging
+        if: matrix.platform == 'windows-2022'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Verify and stage the official NSIS toolset
+        if: matrix.platform == 'windows-2022'
+        shell: pwsh
+        run: |
+          python -B -m unittest discover -s tests/scripts -p prepare_windows_nsis_test.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B scripts/prepare-windows-nsis.py
+          exit $LASTEXITCODE
+
       - name: Verify updater signing secrets
         shell: bash
         env:

@@ -1,9 +1,9 @@
 package cn.ccdesk.android;
 
-/** Key shelf follows the software keyboard unless the user overrides it for this screen. */
+/** Shortcuts start visible and can collapse to make room for output; the IME can reveal them again. */
 final class TerminalKeyShelfState {
     private boolean imeVisible;
-    private boolean pinned;
+    private boolean pinned = true;
     private boolean hiddenForCurrentIme;
 
     void updateIme(boolean visible) {

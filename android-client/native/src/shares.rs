@@ -175,6 +175,104 @@ impl SelectedCatalogueRead {
     }
 }
 
+/// A project invitation can only be restored for the exact local membership.
+/// Being able to read sessions does not produce an instance of this type.
+pub struct PairedWorkspaceOffer {
+    proof: cc_desk_remote_security::workspace_rendezvous::VerifiedWorkspaceOffer,
+    host: [u8; 32],
+    phone: [u8; 32],
+    binding: [u8; 32],
+    tunnel: [u8; 16],
+}
+
+pub fn verify_workspace_route_offer(
+    member: &RestoredMembership,
+    signed: &str,
+    relay_digest: [u8; 32],
+    now_unix_ms: u64,
+) -> Result<PairedWorkspaceOffer, InvalidEnrollment> {
+    let host = P256Spki::new(member.host_spki()).map_err(|_| InvalidEnrollment)?;
+    let phone = member.catalogue_client_id()?;
+    let tunnel = member.tunnel();
+    let binding = member.endpoint_binding();
+    let proof = cc_desk_remote_security::workspace_rendezvous::verify_offer(
+        &host,
+        phone,
+        binding,
+        tunnel,
+        relay_digest,
+        signed,
+        now_unix_ms,
+    )
+    .map_err(|_| InvalidEnrollment)?;
+    Ok(PairedWorkspaceOffer {
+        proof,
+        host: member.host_id(),
+        phone,
+        binding,
+        tunnel,
+    })
+}
+
+impl PairedWorkspaceOffer {
+    pub fn offer_id(&self) -> [u8; 16] {
+        self.proof.offer_id()
+    }
+
+    pub fn select(
+        self,
+        member: &RestoredMembership,
+        nonce: [u8; 16],
+        signed_ready: &str,
+        now_unix_ms: u64,
+    ) -> Result<SelectedWorkspaceRead, InvalidEnrollment> {
+        if self.host != member.host_id()
+            || self.phone != member.catalogue_client_id()?
+            || self.binding != member.endpoint_binding()
+            || self.tunnel != member.tunnel()
+        {
+            return Err(InvalidEnrollment);
+        }
+        let ready = self
+            .proof
+            .verify_selection(nonce, signed_ready, now_unix_ms)
+            .map_err(|_| InvalidEnrollment)?;
+        let host = P256Spki::new(member.host_spki()).map_err(|_| InvalidEnrollment)?;
+        Ok(SelectedWorkspaceRead {
+            pin: PeerPin::new(Role::Host, host),
+            ready,
+        })
+    }
+}
+
+pub struct SelectedWorkspaceRead {
+    pin: PeerPin,
+    ready: cc_desk_remote_security::workspace_rendezvous::VerifiedWorkspaceReady,
+}
+
+impl SelectedWorkspaceRead {
+    pub async fn fetch<S>(
+        self,
+        io: Unbound<S>,
+        identity: LocalIdentity,
+        route_tunnel: [u8; 16],
+        cancel: CancelToken,
+    ) -> Result<Vec<cc_desk_remote_security::workspace_display::WorkspaceProjectRow>, ReadError>
+    where
+        S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    {
+        cc_desk_remote_security::workspace_read_channel::fetch_verified(
+            io,
+            identity,
+            self.pin,
+            route_tunnel,
+            self.ready,
+            cancel,
+        )
+        .await
+    }
+}
+
 impl VerifiedCatalog {
     pub fn id(&self) -> [u8; 16] {
         self.id
@@ -379,6 +477,8 @@ mod tests {
     };
     use serde_json::{Value, json};
 
+    include!("workspace_relay_acceptance.rs");
+
     fn envelope(key: &EcdsaKeyPair, domain: &[u8], dto: Value) -> String {
         let payload = serde_json::to_vec(&dto).unwrap();
         let sig = key
@@ -393,38 +493,123 @@ mod tests {
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|n| format!("{n:02x}")).collect()
     }
+    fn test_identity(
+        role: cc_desk_remote_security::Role,
+    ) -> (
+        EcdsaKeyPair,
+        [u8; 91],
+        cc_desk_remote_security::PeerPin,
+        cc_desk_remote_security::LocalIdentity,
+    ) {
+        use cc_desk_remote_security::{LocalIdentity, P256Spki, PeerPin};
+        use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+
+        let rng = SystemRandom::new();
+        let pkcs = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs.as_ref(), &rng)
+            .unwrap();
+        let signer = rustls::crypto::ring::sign::any_supported_type(&PrivateKeyDer::Pkcs8(
+            PrivatePkcs8KeyDer::from(pkcs.as_ref()),
+        ))
+        .unwrap();
+        let der: [u8; 91] = signer.public_key().unwrap().as_ref().try_into().unwrap();
+        let pin = P256Spki::new(&der).unwrap();
+        (
+            key,
+            der,
+            PeerPin::new(role, pin.clone()),
+            LocalIdentity::new(role, pin, signer).unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn exact_phone_fetches_projects_only_while_approved() {
+        use cc_desk_remote_security::{
+            Role, Unbound, cancellation,
+            workspace_display::{WorkspaceProvider, project_display_rows},
+            workspace_read_channel::{WorkspacePair, serve},
+            workspace_rendezvous::{WorkspaceOffer, readiness_envelope},
+        };
+        use std::{cell::Cell, future::ready};
+
+        for approved in [true, false] {
+            let (host_key, host_der, host_pin, host) = test_identity(Role::Host);
+            let (_, phone_der, phone_pin, phone) = test_identity(Role::Client);
+            let member = crate::enrollment::test_pinned_catalogue_membership(host_der, phone_der);
+            let pair = WorkspacePair {
+                host: host_pin.endpoint_id(),
+                phone: phone_pin.endpoint_id(),
+            };
+            let sign = |message: &[u8]| {
+                host_key
+                    .sign(&SystemRandom::new(), message)
+                    .unwrap()
+                    .as_ref()
+                    .try_into()
+                    .unwrap()
+            };
+            let offer = WorkspaceOffer {
+                pair,
+                membership_binding: member.endpoint_binding(),
+                tunnel: member.tunnel(),
+                offer: [3; 16],
+            };
+            let signed = offer.envelope(5000, sign(&offer.signing_bytes(5000)));
+            let digest = digest::digest(&digest::SHA256, signed.as_bytes())
+                .as_ref()
+                .try_into()
+                .unwrap();
+            assert!(verify_catalogue_route_offer(&member, &signed, digest, 1000).is_err());
+            let nonce = [4; 16];
+            let selection = offer.select(digest, nonce);
+            let ack = readiness_envelope(4000, sign(&selection.signing_bytes(4000)));
+            let proof = verify_workspace_route_offer(&member, &signed, digest, 1000)
+                .unwrap()
+                .select(&member, nonce, &ack, 1001)
+                .unwrap();
+
+            let projected =
+                project_display_rows([("North Lab", &[WorkspaceProvider::Codex][..])]).unwrap();
+            let permit = Cell::new(true);
+            let (a, b) = tokio::io::duplex(8192);
+            let (_h, hc) = cancellation();
+            let (_p, pc) = cancellation();
+            let (host_result, phone_result) = tokio::join!(
+                serve(
+                    Unbound::new(a),
+                    host,
+                    phone_pin,
+                    pair,
+                    hc,
+                    |seen| ready(seen == pair && permit.get()),
+                    || {
+                        permit.set(approved);
+                        ready(Ok(projected.clone()))
+                    }
+                ),
+                proof.fetch(Unbound::new(b), phone, member.tunnel(), pc),
+            );
+            if approved {
+                assert_eq!(host_result, Ok(()));
+                assert_eq!(phone_result, Ok(projected));
+            } else {
+                assert_eq!(host_result, Err(ReadError::Denied));
+                assert!(phone_result.is_err());
+            }
+        }
+    }
+
     #[tokio::test]
     async fn selected_catalogue_reads_only_from_the_paired_desktop() {
         use cc_desk_remote_security::{
-            LocalIdentity, P256Spki, PeerPin, Role, Unbound, cancellation,
+            Role, Unbound, cancellation,
             catalogue_read_channel::{CataloguePair, serve},
             catalogue_rendezvous::{CatalogueOffer, CatalogueReady},
             session_catalogue::{DisplayLifecycle, DisplayRow, ListMode},
         };
-        use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
-
         let rng = SystemRandom::new();
-        let identity = |role| {
-            let pkcs =
-                EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
-            let key =
-                EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs.as_ref(), &rng)
-                    .unwrap();
-            let signer = rustls::crypto::ring::sign::any_supported_type(&PrivateKeyDer::Pkcs8(
-                PrivatePkcs8KeyDer::from(pkcs.as_ref()),
-            ))
-            .unwrap();
-            let der: [u8; 91] = signer.public_key().unwrap().as_ref().try_into().unwrap();
-            let pin = P256Spki::new(&der).unwrap();
-            (
-                key,
-                der,
-                PeerPin::new(role, pin.clone()),
-                LocalIdentity::new(role, pin, signer).unwrap(),
-            )
-        };
-        let (host_key, host_der, host_pin, host_id) = identity(Role::Host);
-        let (_, client_der, client_pin, client_id) = identity(Role::Client);
+        let (host_key, host_der, host_pin, host_id) = test_identity(Role::Host);
+        let (_, client_der, client_pin, client_id) = test_identity(Role::Client);
         let member = crate::enrollment::test_pinned_catalogue_membership(host_der, client_der);
         let pair = CataloguePair {
             host: host_pin.endpoint_id(),
@@ -438,6 +623,46 @@ mod tests {
                 .try_into()
                 .unwrap()
         };
+
+        let project_offer = cc_desk_remote_security::workspace_rendezvous::WorkspaceOffer {
+            pair: cc_desk_remote_security::workspace_read_channel::WorkspacePair {
+                host: pair.host,
+                phone: pair.client,
+            },
+            tunnel: member.tunnel(),
+            membership_binding: member.endpoint_binding(),
+            offer: [19; 16],
+        };
+        let project_wire = project_offer.envelope(5000, sign(&project_offer.signing_bytes(5000)));
+        let project_digest = digest::digest(&digest::SHA256, project_wire.as_bytes())
+            .as_ref()
+            .try_into()
+            .unwrap();
+        let selected_nonce = [29; 16];
+        let selected = project_offer.select(project_digest, selected_nonce);
+        let project_ready = cc_desk_remote_security::workspace_rendezvous::readiness_envelope(
+            4000,
+            sign(&selected.signing_bytes(4000)),
+        );
+        let (_, other_der, _, _) = test_identity(Role::Client);
+        let other_member = crate::enrollment::test_pinned_catalogue_membership(host_der, other_der);
+        assert!(
+            verify_workspace_route_offer(&other_member, &project_wire, project_digest, 1000)
+                .is_err()
+        );
+        assert!(
+            verify_workspace_route_offer(&member, &project_wire, project_digest, 1000)
+                .unwrap()
+                .select(&other_member, selected_nonce, &project_ready, 1000)
+                .is_err()
+        );
+        assert!(
+            verify_workspace_route_offer(&member, &project_wire, project_digest, 1000)
+                .unwrap()
+                .select(&member, selected_nonce, &project_ready, 1000)
+                .is_ok()
+        );
+
         let offer = CatalogueOffer {
             tunnel: member.tunnel(),
             endpoint_binding: member.endpoint_binding(),
@@ -479,7 +704,7 @@ mod tests {
 
         assert!(prepare_catalogue_read(&member, &offer, [10; 16], &wire, 1_000).is_err());
         assert!(prepare_catalogue_read(&member, &offer, nonce, &wire, 4_000).is_err());
-        let (_, _, _, unpaired) = identity(Role::Client);
+        let (_, _, _, unpaired) = test_identity(Role::Client);
         let denied = prepare_catalogue_read(&member, &offer, nonce, &wire, 1_000).unwrap();
         let (unused, _peer) = tokio::io::duplex(64);
         let (_cancel, token) = cancellation();
@@ -593,6 +818,47 @@ mod tests {
 }
 
 #[cfg(any(target_os = "android", test))]
+pub(crate) fn verify_prepared_controller_catalogue(
+    member: &RestoredMembership,
+    envelope: &str,
+    digest: [u8; 32],
+    offer_id: [u8; 16],
+    now: u64,
+) -> Result<VerifiedCatalog, InvalidEnrollment> {
+    let catalogue = verify_catalog(member, envelope, digest, now)?;
+    match catalogue.offers() {
+        [offer]
+            if offer.id() == offer_id
+                && offer.role() == cc_desk_remote_client::ClientRole::Controller =>
+        {
+            Ok(catalogue)
+        }
+        _ => Err(InvalidEnrollment),
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn verify_workbench_offer_for(
+    member: &RestoredMembership,
+    wire: &str,
+    digest: [u8; 32],
+    now: u64,
+) -> Result<cc_desk_remote_security::workspace_rendezvous::VerifiedWorkbenchOffer, InvalidEnrollment>
+{
+    let host = P256Spki::new(member.host_spki()).map_err(|_| InvalidEnrollment)?;
+    cc_desk_remote_security::workspace_rendezvous::verify_workbench_offer(
+        &host,
+        member.catalogue_client_id()?,
+        member.endpoint_binding(),
+        member.tunnel(),
+        digest,
+        wire,
+        now,
+    )
+    .map_err(|_| InvalidEnrollment)
+}
+
+#[cfg(any(target_os = "android", test))]
 pub(crate) fn ordinary_offer_for_poll(
     member: &RestoredMembership,
     response: cc_desk_remote_transport::wss::PhoneShareResponse,
@@ -608,15 +874,28 @@ pub(crate) fn ordinary_offer_for_poll(
         ..
     } = &response
     {
-        let verified = lower_hex(catalog_digest).ok().and_then(|digest| {
-            verify_catalogue_route_offer(member, catalog_envelope, digest, now).ok()
+        let expires = lower_hex(catalog_digest).ok().and_then(|digest| {
+            verify_workbench_offer_for(member, catalog_envelope, digest, now)
+                .map(|offer| {
+                    (
+                        offer.expires_unix_ms(),
+                        cc_desk_remote_security::workspace_rendezvous::MIN_WORKBENCH_SELECTION_MS,
+                    )
+                })
+                .or_else(|_| {
+                    verify_catalogue_route_offer(member, catalog_envelope, digest, now).map(
+                        |offer| {
+                            (
+                                offer.expires_unix_ms(),
+                                CATALOGUE_SELECTION_MIN_REMAINING_MS,
+                            )
+                        },
+                    )
+                })
+                .ok()
         });
-        if verified.is_some_and(|offer| {
-            offer
-                .expires_unix_ms()
-                .min(*expires_unix_ms)
-                .saturating_sub(now)
-                < CATALOGUE_SELECTION_MIN_REMAINING_MS
+        if expires.is_some_and(|(expires, minimum)| {
+            expires.min(*expires_unix_ms).saturating_sub(now) < minimum
         }) {
             // 只重复无副作用的列表读取，不选择即将退役的已验证路径。
             return PhoneShareResponse::SharesEmpty {

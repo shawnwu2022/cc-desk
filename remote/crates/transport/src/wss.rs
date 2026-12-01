@@ -277,6 +277,8 @@ pub use rendezvous_wait::{ExpiredRendezvousWait, RendezvousWait};
 
 #[path = "wss_enrollment.rs"]
 mod enrollment;
+#[cfg(any(test, feature = "test-only-loopback"))]
+pub use enrollment::test_only_enrollment_loopback;
 pub use enrollment::{
     ENROLLMENT_SUBPROTOCOL, EnrollmentCandidate, EnrollmentError, EnrollmentInvite, EnrollmentPair,
     HostEnrollmentCommand, HostEnrollmentResponse, PhoneEnrollmentCommand, PhoneEnrollmentResponse,

@@ -38,5 +38,7 @@ it('AndroidPairing_ManualAndConfirmationRemainUsableWithKeyboardOrLargeText_003'
   expect(manual).toContain('FLAG_SECURE')
   expect(confirm).toContain('FLAG_SECURE')
   expect(manual).toContain('code.getText().clear()')
-  expect(manual).toContain('confirm(invite)')
+  expect(manual).toContain('.setPositiveButton("请求桌面批准", null)')
+  expect(manual).toMatch(/code\.getText\(\)\);[\s\S]*dialog\.dismiss\(\);\s*redeem\(invite\)/)
+  expect(manual).not.toMatch(/confirm\(invite\)|store\.addApproved/)
 })

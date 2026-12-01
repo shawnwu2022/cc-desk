@@ -869,16 +869,28 @@ async fn NativeRemote_ObserverLoopbackOwnerConsentRetires_012() {
         if approval_state != HostControlReply::Cancelled {
             return Err("old approval not cancelled");
         }
-        tokio::time::timeout(
-            Duration::from_secs(2),
-            peer.as_ref().unwrap().1.wait_closed(),
-        )
+        // Legacy relay sockets do not receive a rendezvous peer-drop notice.
+        // The peer itself retires at its 2 s read-idle deadline. Competing
+        // with that same deadline can time out before the mux and client tasks
+        // are joined. The host's independent 2 s revocation guard above and
+        // the real 2 s transport idle deadline are both unchanged.
+        let passive = tokio::time::Instant::now();
+        let deadline = passive + Duration::from_millis(2250);
+        tokio::time::timeout_at(deadline, peer.as_ref().unwrap().1.wait_closed())
+            .await
+            .map_err(|_| "peer tunnel did not close passively")?
+            .map_err(|_| "peer tunnel retirement unknown")?;
+        tokio::time::timeout_at(deadline, async {
+            while client.descriptor().is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
         .await
-        .map_err(|_| "peer tunnel did not close passively")?
-        .map_err(|_| "peer tunnel retirement unknown")?;
-        if client.descriptor().is_ok() {
-            return Err("peer local authority not retired");
-        }
+        .map_err(|_| "peer local authority not retired")?;
+        eprintln!(
+            "TEST_ONLY_LEGACY_PEER_RETIRED elapsed_ms={}",
+            passive.elapsed().as_millis()
+        );
         Ok(())
     }
     .await;
@@ -2725,3 +2737,97 @@ mod registration_approval;
 
 #[path = "native_cli_delegated.rs"]
 mod delegated;
+
+#[cfg(all(windows, feature = "remote-observer"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workbench_dialogue_and_original_snapshot_share_one_admitted_peer() {
+    use cc_desk_remote_client::NativeClient;
+    use cc_desk_remote_record::control_io as wire;
+    let transports = Arc::new(TerminalTransports::new());
+    let supervisor = Arc::new(NativeRunSupervisor::new(transports.clone()));
+    let fixture = Fixture::with_runtime_environment("hold", supervisor, transports, true);
+    let runtime = Arc::new(NativeRuntime::with_owned_components_for_test(
+        fixture.service.clone(),
+        fixture.transports.clone(),
+        fixture.supervisor.clone(),
+    ));
+    let status = fixture.start();
+    let host = Arc::new(RemoteHostService::default());
+    let mut cleanup = Cleanup {
+        supervisor: fixture.supervisor.clone(),
+        host: host.clone(),
+        run: status.run.clone(),
+        pin: Some(fixture.supervisor.pin_shutdown(&status.run)),
+        stop: None,
+        proofs: Vec::new(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while fixture.child_reports() == 0 || fixture.events.lock().is_empty() {
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let admission = fixture
+        .supervisor
+        .admit_remote_run(
+            fixture
+                .service
+                .access(&fixture.caller, &status.run)
+                .unwrap(),
+            &status.run,
+        )
+        .unwrap();
+    let expected = admission.scope().unwrap();
+    let (_, still_live) = admission.network_checks().unwrap();
+    let (c, h, _grant, cancel) = channels::channels(expected.clone()).await;
+    cleanup.proofs.extend([c.authority(), h.authority()]);
+    let h = Arc::new(h);
+    let reader: crate::remote_host::DialogueReader = Arc::new(move |offset, end| {
+        (offset == 0 && Instant::now() < end && still_live()).then(|| {
+            (
+                vec![wire::DialogueLine {
+                    assistant: true,
+                    text: "Synthetic conversation for the original run only".into(),
+                    truncated: false,
+                }],
+                false,
+            )
+        })
+    });
+    assert!(host
+        .adopt_with_dialogue(admission, h, &runtime, Some(reader))
+        .is_ok());
+    let proof = c.client_installed().await.unwrap();
+    let client = NativeClient::from_installed(c, proof).unwrap();
+    let budget = Duration::from_secs(1);
+    let query = |offset| {
+        wire::encode(&wire::Message::DialogueRead {
+            profile: 1,
+            request: "1".into(),
+            offset,
+        })
+        .unwrap()
+    };
+    let page = client.exchange(&query(0), budget).await.unwrap();
+    assert!(matches!(wire::decode(&page).unwrap(),
+        wire::Message::DialoguePage { lines: Some(lines), .. } if lines.len() == 1 && lines[0].text.starts_with("Synthetic conversation")));
+    let no_page = client.exchange(&query(32), budget).await.unwrap();
+    assert!(matches!(
+        wire::decode(&no_page).unwrap(),
+        wire::Message::DialoguePage { lines: None, .. }
+    ));
+    let snapshot = client
+        .snapshot(
+            br#"{"message":"Snapshot","profile":1,"request":"2"}"#,
+            budget,
+        )
+        .await
+        .unwrap();
+    assert_eq!(snapshot.stamp.target.run, expected.run);
+    assert_eq!(snapshot.stamp.target.generation, expected.generation);
+    // Retirement must fence a later compact read on this exact connection.
+    cancel.cancel();
+    assert!(client.exchange(&query(0), budget).await.is_err());
+    let _ = client.close().await;
+    assert!(cleanup.close());
+    assert!(host.test_join_network().await);
+}

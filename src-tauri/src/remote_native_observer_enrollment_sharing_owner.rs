@@ -42,6 +42,7 @@ pub(super) struct Task {
     retired: Arc<std::sync::atomic::AtomicBool>,
     catalogue_lifetime: Option<Arc<NativeRevocation>>,
     pending_clear: Option<Arc<PendingCatalogueClear>>,
+    ordinary_catalogue: bool,
 }
 impl Task {
     pub(super) fn new(
@@ -62,11 +63,25 @@ impl Task {
             result: None,
             catalogue_lifetime: Some(catalogue_lifetime),
             pending_clear: Some(pending_clear),
+            ordinary_catalogue: false,
         }
+    }
+
+    pub(super) fn ordinary_catalogue(mut self, ordinary: bool) -> Self {
+        self.ordinary_catalogue = ordinary;
+        self
+    }
+    pub(super) fn replaceable_by_workbench(&self) -> bool {
+        self.ordinary_catalogue || self.completely_retired()
     }
 
     pub(super) fn phase(&self) -> u8 {
         self.phase.load(Ordering::Acquire)
+    }
+    // A task must both finish and confirm relay retirement before a project
+    // read can reuse the slot without stopping an existing share.
+    pub(super) fn completely_retired(&self) -> bool {
+        self.join.is_finished() && self.retired.load(Ordering::Acquire)
     }
     fn signal_stop(&self) {
         if let Some(lifetime) = &self.catalogue_lifetime {
@@ -75,7 +90,7 @@ impl Task {
         self.stop.send_replace(true);
     }
 
-    async fn stop<F: std::future::Future<Output = bool>>(
+    pub(super) async fn stop<F: std::future::Future<Output = bool>>(
         &mut self,
         clear: impl FnOnce([u8; 16], [u8; 32]) -> F,
     ) -> Result<(), SafeError> {
@@ -227,6 +242,9 @@ impl Owner {
                     && target.endpoint_binding == hex(&row.endpoint_binding)
             })
             .ok_or_else(locked)?;
+        if phone.full_access_recorded {
+            return Err(locked());
+        }
         let pair = RelayPair {
             request_id: phone.request_id,
             tunnel: phone.tunnel,
@@ -291,6 +309,7 @@ impl Owner {
             retired,
             catalogue_lifetime: None,
             pending_clear: None,
+            ordinary_catalogue: false,
         });
         self.snapshot(&mut cache).await
     }
@@ -328,6 +347,33 @@ impl Owner {
             }
         }
         Ok(())
+    }
+    pub(super) async fn stop_workbenches(&self, exact: Option<[u8; 16]>) -> Result<(), SafeError> {
+        let mut tasks = self.workbenches.lock().await;
+        let ids: Vec<_> = tasks
+            .keys()
+            .copied()
+            .filter(|id| exact.is_none_or(|expected| expected == *id))
+            .collect();
+        let mut error = None;
+        for id in ids {
+            let Some(task) = tasks.get_mut(&id) else {
+                continue;
+            };
+            match task
+                .stop(|tunnel, digest| async move {
+                    self.clear_exact_catalogue(tunnel, digest).await
+                        == super::catalogue_owner::ExactClear::Confirmed
+                })
+                .await
+            {
+                Ok(()) => {
+                    tasks.remove(&id);
+                }
+                Err(err) => error = Some(err),
+            }
+        }
+        error.map_or(Ok(()), Err)
     }
     pub(super) async fn share_wire(
         &self,
@@ -417,10 +463,10 @@ impl Owner {
                         let (source,role)=catalog.target(&selected).map_err(|_|locked())?;
                         selection_controls= role == cc_desk_remote_record::grant::DataRole::Controller;
                         let controller = if selection_controls {
-                            Some(data::Controller { owner: self.host_service.native_controller_host(source)?, runtime: self.runtime.clone() })
+                            Some(data::Controller { owner: self.host_service.native_controller_host(source)?, runtime: self.runtime.clone(), dialogue: None })
                         } else {None};
                         let source=source.observer_admission_copy()?;
-                        active=Some(data::start(self.profile.clone(),self.address,&self.lifetime,phone.clone(),source,controller,catalog.authority_end,catalog.deadline()).map_err(|_|locked())?);
+                        active=Some(data::start(self.profile.clone(),self.address,&self.lifetime,phone.clone(),source,controller,catalog.authority_end,catalog.deadline(),None).map_err(|_|locked())?);
                         active.as_mut().ok_or_else(locked)?.arm_receipt(catalog.deadline()).await.map_err(|_|uncertain())?;
                         if *stop.borrow(){break;}
                         let ready=control::sign_ready(self.control_setup()?,catalog.clone(),selected).await.map_err(|_|uncertain())?;

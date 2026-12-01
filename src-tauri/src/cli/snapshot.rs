@@ -96,7 +96,6 @@ impl LaunchSnapshot {
     pub(crate) fn with_claude_catalogue_id(&self, id: uuid::Uuid) -> Option<Self> {
         if id.is_nil()
             || self.request.cli != CliKind::Claude
-            || self.request.action != LaunchAction::New
             || self.observer_plugin.is_none()
             || self.raw_args.is_some()
             || !self.default_args.is_empty()
@@ -109,7 +108,12 @@ impl LaunchSnapshot {
             return None;
         }
         let mut next = self.clone();
-        next.claude_new_id = Some(id);
+        match &self.request.action {
+            LaunchAction::New => next.claude_new_id = Some(id),
+            LaunchAction::ResumeId { native_session_id }
+                if native_session_id == &id.to_string() => {}
+            _ => return None,
+        }
         Some(next)
     }
 

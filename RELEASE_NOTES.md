@@ -4,6 +4,15 @@
 
 <!-- Generated from docs/release-notes.json by node scripts/release-notes.js docs. -->
 
+## [0.28.0-rc.15]
+
+Mobile workbench
+
+- Grant a paired Android device full CC Desk access in one explicit desktop confirmation. Existing read-only pairings require an explicit upgrade. You can still revoke access from the desktop.
+- Browse projects and session history, start sessions, reconnect to the original terminal, and manage eligible sessions. Supports light, dark and system appearance.
+- If a simplified conversation page is unavailable, return to the original terminal. Use that terminal for native CLI input and approvals; a separate mobile approval card is not included.
+- Test channel only. Update desktop and Android together. Initial physical-device enrollment and production-relay operation were not validated.
+
 ## [0.28.0-rc.14]
 
 Remote session list hotfix

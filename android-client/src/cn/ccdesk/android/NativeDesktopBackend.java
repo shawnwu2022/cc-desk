@@ -24,6 +24,7 @@ final class NativeDesktopBackend implements DesktopBackend {
     private final AtomicBoolean closed = new AtomicBoolean();
     private final Map<UUID, Connection> paired = new ConcurrentHashMap<>();
     private Attempt pending;
+    private volatile PairingDispatch pairingDispatch;
 
     private NativeDesktopBackend(Activity activity, DesktopStore store, Runnable onChanged,
             java.util.function.Consumer<Desktop> onProjectionChanged) {
@@ -49,30 +50,45 @@ final class NativeDesktopBackend implements DesktopBackend {
 
     @Override public void redeemInvite(PairingInvite invite, IdentityProvider keys,
             EnrollmentCallback callback) {
-        if (closed.get()) { callback.state(State.UNAVAILABLE); return; }
+        if (closed.get()) { callback.state(EnrollmentState.UNAVAILABLE); return; }
         char[] chars = invite.copyCode();
         byte[] code = new byte[chars.length];
         for (int i = 0; i < chars.length; i++) code[i] = (byte) chars[i];
         Arrays.fill(chars, (char)0);
+        PairingDispatch dispatch = new PairingDispatch();
+        pairingDispatch = dispatch;
         executor.execute(() -> {
             cancelPending();
             if (closed.get()) { Arrays.fill(code, (byte)0); return; }
             UUID id = UUID.randomUUID();
-            Attempt attempt = new Attempt(invite, id, callback);
+            Attempt attempt = new Attempt(invite, id, callback, dispatch);
             pending = attempt;
             try {
+                if (dispatch.cancelled()) return;
                 // Local challenge only; never present it as a remotely verified hardware attestation.
-                HardwareIdentity endpoint = provision(keys, id, HardwareIdentity.Usage.ENDPOINT);
-                HardwareIdentity relay = provision(keys, id, HardwareIdentity.Usage.RELAY);
-                HardwareIdentity approval = provision(keys, id, HardwareIdentity.Usage.APPROVAL);
+                HardwareIdentity endpoint, relay, approval;
+                try {
+                    endpoint = provision(keys, id, HardwareIdentity.Usage.ENDPOINT);
+                    relay = provision(keys, id, HardwareIdentity.Usage.RELAY);
+                } catch (Exception | LinkageError unavailable) {
+                    fail(attempt, EnrollmentState.HARDWARE_UNAVAILABLE);
+                    return;
+                }
+                try {
+                    approval = provision(keys, id, HardwareIdentity.Usage.APPROVAL);
+                } catch (Exception | LinkageError unavailable) {
+                    fail(attempt, approvalKeyFailure());
+                    return;
+                }
                 attempt.facade = new NativeKeystoreBridge(activity, id, endpoint, relay, approval);
                 if (closed.get()) { cancelPending(); return; }
                 recovery.stage(attempt.link);
+                if (!dispatch.begin()) return;
                 attempt.handle = nativeBeginPairing(attempt.facade, localId(id),
                     invite.relay.toString(), code, invite.hostCommitment(), endpoint.spki(),
                     relay.spki(), approval.spki());
                 if (attempt.handle == 0) { recovery.remove(id); fail(attempt); return; }
-                callback.state(State.WAITING_FOR_DESKTOP);
+                callback.state(EnrollmentState.WAITING_FOR_DESKTOP);
                 schedule(() -> pollEnrollment(attempt));
             } catch (Exception | LinkageError denied) { fail(attempt); }
             finally { Arrays.fill(code, (byte)0); }
@@ -96,8 +112,23 @@ final class NativeDesktopBackend implements DesktopBackend {
     }
 
     private void fail(Attempt attempt) {
+        fail(attempt, EnrollmentState.UNAVAILABLE);
+    }
+
+    private void fail(Attempt attempt, EnrollmentState state) {
+        if (attempt.dispatch.cancelled()) return;
         if (pending == attempt) cancelPending();
-        if (!closed.get()) attempt.callback.state(State.UNAVAILABLE);
+        if (!closed.get()) attempt.callback.state(state);
+    }
+
+    private EnrollmentState approvalKeyFailure() {
+        android.hardware.biometrics.BiometricManager biometrics =
+            activity.getSystemService(android.hardware.biometrics.BiometricManager.class);
+        if (biometrics != null && biometrics.canAuthenticate(
+                android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG)
+                == android.hardware.biometrics.BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED)
+            return EnrollmentState.BIOMETRICS_NOT_ENROLLED;
+        return EnrollmentState.HARDWARE_UNAVAILABLE;
     }
 
     void restore(List<Desktop> candidates, IdentityProvider keys, Runnable completed) {
@@ -185,10 +216,23 @@ final class NativeDesktopBackend implements DesktopBackend {
     static final class CatalogueRow {
         final String title;
         final String lifecycle;
-        CatalogueRow(String title, String lifecycle) {
+        final String provider;
+        final String project;
+        final long activityMs;
+        private final byte[] reference;
+        private final byte[] historyReference;
+        CatalogueRow(String title, String lifecycle, byte[] reference, byte[] historyReference,
+                String provider, String project, long activityMs) {
             this.title = title;
             this.lifecycle = lifecycle;
+            this.provider = provider;
+            this.project = project;
+            this.activityMs = activityMs;
+            this.reference = reference;
+            this.historyReference = historyReference;
         }
+        boolean manageable() { return reference != null; }
+        boolean readable() { return historyReference != null; }
     }
 
     List<CatalogueRow> catalogueRows(Desktop desktop) {
@@ -202,11 +246,207 @@ final class NativeDesktopBackend implements DesktopBackend {
         return c != null && verified(desktop) && c.state == State.CATALOGUE_READY && c.archiveCatalogue;
     }
 
+    enum ProjectReadState { IDLE, LOADING, READY, BUSY, UNAVAILABLE }
+
+    static final class ProjectRow {
+        final String alias;
+        final List<String> providers;
+        ProjectRow(String alias, List<String> providers) {
+            this.alias = alias;
+            this.providers = Collections.unmodifiableList(providers);
+        }
+    }
+
+    private volatile boolean projectForeground;
+
+    void projectForeground(boolean active) {
+        projectForeground = active;
+        if (!active && !closed.get()) executor.execute(() -> {
+            for (Connection c : paired.values()) {
+                if (c.readingProjects) finishProjectRead(c, ProjectReadState.IDLE);
+                c.projects = Collections.emptyList();
+                c.projectReadState = ProjectReadState.IDLE;
+            }
+        });
+    }
+
+    boolean readingProjects(Desktop desktop) {
+        Connection c = paired.get(desktop.localId);
+        return c != null && c.readingProjects && verified(desktop);
+    }
+
+    ProjectReadState projectReadState(Desktop desktop) {
+        Connection c = paired.get(desktop.localId);
+        if (!projectForeground || c == null || !verified(desktop)) return ProjectReadState.UNAVAILABLE;
+        if (c.state == State.LOADING_SHARES && !c.readingProjects && c.projectReadState != ProjectReadState.READY)
+            return ProjectReadState.LOADING;
+        return c.projectReadState;
+    }
+
+    List<ProjectRow> projectRows(Desktop desktop) {
+        Connection c = paired.get(desktop.localId);
+        return projectForeground && c != null && verified(desktop) && c.projectReadState == ProjectReadState.READY
+            ? c.projects : Collections.emptyList();
+    }
+
+    void loadProjects(Desktop desktop, IdentityProvider keys) {
+        Connection c = paired.get(desktop.localId);
+        if (!projectForeground || closed.get() || c == null || !verified(desktop)) return;
+        executor.execute(() -> {
+            if (!projectForeground || closed.get() || paired.get(desktop.localId) != c || !verified(desktop)) return;
+            if (c.share != 0 || c.observer != 0) {
+                if (!c.readingProjects && c.projectReadState != ProjectReadState.READY) {
+                    c.projectReadState = ProjectReadState.BUSY;
+                    changed();
+                }
+                return;
+            }
+            c.projects = Collections.emptyList();
+            c.readingProjects = true;
+            c.projectReadState = ProjectReadState.LOADING;
+            changed();
+            try {
+                HardwareIdentity endpoint = keys.open(desktop.localId, HardwareIdentity.Usage.ENDPOINT);
+                HardwareIdentity relay = keys.open(desktop.localId, HardwareIdentity.Usage.RELAY);
+                HardwareIdentity approval = keys.open(desktop.localId, HardwareIdentity.Usage.APPROVAL);
+                c.shareFacade = new NativeKeystoreBridge(activity, desktop.localId, endpoint, relay, approval);
+                c.share = nativeLoadProjects(c.shareFacade, localId(desktop.localId),
+                    desktop.relay.toString(), endpoint.spki(), relay.spki(), approval.spki());
+                if (c.share == 0 || closed.get()) { finishProjectRead(c, ProjectReadState.UNAVAILABLE); return; }
+                long exact = c.share;
+                schedule(() -> pollProjects(c, exact));
+            } catch (Exception | LinkageError denied) {
+                finishProjectRead(c, ProjectReadState.UNAVAILABLE);
+            }
+        });
+    }
+
+    void clearProjects(Desktop desktop) {
+        Connection c = paired.get(desktop.localId);
+        if (closed.get() || c == null || !verified(desktop)) return;
+        executor.execute(() -> {
+            if (c.readingProjects) finishProjectRead(c, ProjectReadState.IDLE);
+            else {
+                c.projects = Collections.emptyList();
+                c.projectReadState = ProjectReadState.IDLE;
+                changed();
+            }
+        });
+    }
+
+    private void pollProjects(Connection c, long owner) {
+        if (closed.get() || !c.readingProjects || owner == 0 || c.share != owner) return;
+        try {
+            switch (nativeShareState(owner)) {
+                case 1:
+                    schedule(() -> pollProjects(c, owner));
+                    return;
+                case 6:
+                    if (!c.archiveCatalogue || c.state != State.CATALOGUE_READY) {
+                        c.catalogue = parseCatalogue(nativeCatalogueRows(owner));
+                        c.archiveCatalogue = false;
+                        c.state = State.CATALOGUE_READY;
+                    }
+                    // The same response contains an authenticated project view.
+                case 11:
+                    if (!projectForeground) { finishProjectRead(c, ProjectReadState.IDLE); return; }
+                    c.projects = parseProjectRows(nativeProjectRows(owner));
+                    finishProjectRead(c, ProjectReadState.READY);
+                    return;
+                default:
+                    finishProjectRead(c, ProjectReadState.UNAVAILABLE);
+            }
+        } catch (Exception | LinkageError denied) {
+            if (c.readingProjects) finishProjectRead(c, ProjectReadState.UNAVAILABLE);
+        }
+    }
+
+    private void finishProjectRead(Connection c, ProjectReadState terminal) {
+        long owner = c.share;
+        NativeKeystoreBridge facade = c.shareFacade;
+        c.share = 0;
+        c.shareFacade = null;
+        c.readingProjects = false;
+        try {
+            if (owner != 0) nativeCancelShares(owner);
+        } catch (LinkageError ignored) {
+            terminal = ProjectReadState.UNAVAILABLE;
+        } finally {
+            if (terminal != ProjectReadState.READY) c.projects = Collections.emptyList();
+            c.projectReadState = terminal;
+            if (facade != null) facade.close();
+            changed();
+        }
+    }
+
+    static List<ProjectRow> parseProjectRows(String input) throws org.json.JSONException {
+        if (input == null || input.length() > 16384 ||
+            input.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 16384)
+            throw new org.json.JSONException("Invalid project snapshot");
+        org.json.JSONObject snapshot = new org.json.JSONObject(input);
+        if (snapshot.length() != 2 || !Integer.valueOf(1).equals(snapshot.get("version")))
+            throw new org.json.JSONException("Invalid project snapshot version");
+        org.json.JSONArray items = snapshot.getJSONArray("projects");
+        if (items.length() > 64) throw new org.json.JSONException("Too many projects");
+        List<ProjectRow> rows = new java.util.ArrayList<>();
+        for (int i = 0; i < items.length(); i++) {
+            org.json.JSONObject item = items.getJSONObject(i);
+            Object alias = item.get("alias");
+            if (item.length() != 2 || !(alias instanceof String) || !validProjectAlias((String)alias))
+                throw new org.json.JSONException("Invalid project alias");
+            org.json.JSONArray values = item.getJSONArray("providers");
+            if (values.length() < 1 || values.length() > 3)
+                throw new org.json.JSONException("Invalid project providers");
+            List<String> providers = new java.util.ArrayList<>();
+            for (int j = 0; j < values.length(); j++) {
+                Object value = values.get(j);
+                if (!("claude".equals(value) || "codex".equals(value) || "opencode".equals(value))
+                    || providers.contains(value))
+                    throw new org.json.JSONException("Invalid project provider");
+                providers.add((String)value);
+            }
+            rows.add(new ProjectRow((String)alias, providers));
+        }
+        return Collections.unmodifiableList(rows);
+    }
+
+    private static boolean validProjectAlias(String alias) {
+        if (alias.isEmpty() || ".".equals(alias) || "..".equals(alias) ||
+            alias.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 96) return false;
+        int start = alias.codePointAt(0);
+        int end = alias.codePointBefore(alias.length());
+        if (Character.isWhitespace(start) || Character.isWhitespace(end) ||
+            Character.isSpaceChar(start) || Character.isSpaceChar(end)) return false;
+        for (int i = 0; i < alias.length(); ) {
+            int ch = alias.codePointAt(i);
+            if (Character.isISOControl(ch) || (ch >= 0xd800 && ch <= 0xdfff) ||
+                ch == '/' || ch == '\\' || ch == ':' || ch == 0x200e || ch == 0x200f ||
+                (ch >= 0x202a && ch <= 0x202e) || (ch >= 0x2066 && ch <= 0x2069)) return false;
+            i += Character.charCount(ch);
+        }
+        return true;
+    }
+
     void loadShares(Desktop desktop, IdentityProvider keys) { loadShares(desktop, keys, false); }
 
-    void loadManagement(Desktop desktop, IdentityProvider keys) { loadShares(desktop, keys, false, true); }
+    void loadManagement(Desktop desktop, IdentityProvider keys) { loadShares(desktop, keys, false, true, null); }
 
-    void loadArchivedManagement(Desktop desktop, IdentityProvider keys) { loadShares(desktop, keys, true, true); }
+    void manageCatalogueRow(Desktop desktop, IdentityProvider keys, CatalogueRow row) {
+        if (row.manageable()) loadShares(desktop, keys, false, true, row);
+    }
+
+    void executeCatalogueAction(Desktop desktop, IdentityProvider keys,
+            CatalogueRow row, MobileSessionActions action, String title) {
+        boolean open = "open".equals(row.lifecycle);
+        boolean closedRow = "closed".equals(row.lifecycle);
+        if (!row.manageable() || !(open || closedRow)
+            || !((action == MobileSessionActions.RENAME && title != null)
+                || (open && (action == MobileSessionActions.CONTINUE_WRITABLE || action == MobileSessionActions.CLOSE))
+                || (closedRow && (action == MobileSessionActions.RESUME_CLOSED || action == MobileSessionActions.ARCHIVE)))) return;
+        loadShares(desktop, keys, false, true, row, action, title);
+    }
+
+    void loadArchivedManagement(Desktop desktop, IdentityProvider keys) { loadShares(desktop, keys, true, true, null); }
 
     boolean managementArchived(Desktop desktop) {
         Connection c = paired.get(desktop.localId);
@@ -214,16 +454,29 @@ final class NativeDesktopBackend implements DesktopBackend {
     }
 
     void loadShares(Desktop desktop, IdentityProvider keys, boolean archived) {
-        loadShares(desktop, keys, archived, false);
+        loadShares(desktop, keys, archived, false, null);
     }
 
-    private void loadShares(Desktop desktop, IdentityProvider keys, boolean archived, boolean management) {
+    private void loadShares(Desktop desktop, IdentityProvider keys, boolean archived, boolean management, CatalogueRow picked) {
+        loadShares(desktop, keys, archived, management, picked, null, null);
+    }
+
+    private void loadShares(Desktop desktop, IdentityProvider keys, boolean archived, boolean management,
+            CatalogueRow picked, MobileSessionActions direct, String title) {
         Connection c = paired.get(desktop.localId);
         if (closed.get() || c == null || !verified(desktop)) return;
         executor.execute(() -> {
             if (closed.get() || c.share != 0 || c.observer != 0) return;
+            if (picked != null && (c.state != State.CATALOGUE_READY || !c.catalogue.contains(picked))) return;
+            c.requestedManagementReference = picked == null ? null : picked.reference;
+            c.controlContext = picked == null ? "" : controlContext(picked.project, picked.provider);
+            c.requestedCatalogueAction = direct;
+            c.requestedCatalogueLifecycle = picked == null || direct == null ? null : picked.lifecycle;
+            c.requestedCatalogueTitle = title;
+            c.targetSheetPending.set(false);
             c.archiveCatalogue = archived;
             c.management = management;
+            c.refreshAfterManagement = management ? keys : null;
             c.managementOutcome = 0;
             c.state = State.LOADING_SHARES;
             changed();
@@ -264,6 +517,250 @@ final class NativeDesktopBackend implements DesktopBackend {
         });
     }
 
+    static final int HISTORY_PAGE_SIZE = 32;
+
+    static final class HistoryMessage {
+        final boolean assistant, truncated;
+        final String text;
+        HistoryMessage(boolean assistant, String text, boolean truncated) {
+            this.assistant = assistant; this.text = text; this.truncated = truncated;
+        }
+    }
+
+    static final class HistoryPage {
+        final List<HistoryMessage> messages;
+        final boolean hasMore;
+        HistoryPage(List<HistoryMessage> messages, boolean hasMore) {
+            this.messages = Collections.unmodifiableList(messages);
+            this.hasMore = hasMore;
+        }
+    }
+
+    static final class DialogueSnapshot {
+        final int offset;
+        final HistoryPage page;
+        DialogueSnapshot(int offset, HistoryPage page) { this.offset = offset; this.page = page; }
+    }
+
+    private static DialogueSnapshot parseDialogue(String input) throws org.json.JSONException {
+        if (input.length() > 16_384) throw new org.json.JSONException("Dialogue frame too large");
+        org.json.JSONObject wire = new org.json.JSONObject(input);
+        Object offset = wire.get("offset"), messages = wire.get("messages"), more = wire.get("has_more");
+        if (wire.length() != 3 || !(offset instanceof Integer) || !(more instanceof Boolean))
+            throw new org.json.JSONException("Invalid dialogue frame");
+        int pageOffset = (int) offset;
+        if (pageOffset < 0 || pageOffset > 100_000 || pageOffset % HISTORY_PAGE_SIZE != 0)
+            throw new org.json.JSONException("Invalid dialogue offset");
+        if (messages == org.json.JSONObject.NULL) {
+            if ((boolean) more) throw new org.json.JSONException("Invalid unavailable dialogue");
+            return new DialogueSnapshot(pageOffset, null);
+        }
+        if (!(messages instanceof org.json.JSONArray)) throw new org.json.JSONException("Invalid dialogue");
+        wire.remove("offset");
+        return new DialogueSnapshot(pageOffset, parseHistory(wire.toString()));
+    }
+
+    private static HistoryPage parseHistory(String input) throws org.json.JSONException {
+        if (input == null || input.length() > 272 * 1024)
+            throw new org.json.JSONException("Invalid transcript");
+        org.json.JSONObject root = new org.json.JSONObject(input);
+        org.json.JSONArray rows = root.getJSONArray("messages");
+        Object more = root.get("has_more");
+        if (root.length() != 2 || rows.length() > HISTORY_PAGE_SIZE || !(more instanceof Boolean))
+            throw new org.json.JSONException("Invalid transcript");
+        List<HistoryMessage> messages = new java.util.ArrayList<>();
+        for (int i = 0; i < rows.length(); i++) {
+            org.json.JSONObject row = rows.getJSONObject(i);
+            Object role = row.get("assistant"), text = row.get("text"), truncated = row.get("truncated");
+            if (row.length() != 3 || !(role instanceof Boolean) || !(text instanceof String)
+                || !(truncated instanceof Boolean) ||
+                ((String)text).getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 4096 ||
+                ((String)text).codePoints().anyMatch(ch -> Character.isISOControl(ch) && ch != 10 && ch != 9))
+                throw new org.json.JSONException("Invalid message");
+            messages.add(new HistoryMessage((boolean)role, (String)text, (boolean)truncated));
+        }
+        return new HistoryPage(messages, (boolean)more);
+    }
+
+    void readHistory(Desktop desktop, IdentityProvider keys, CatalogueRow row, int offset,
+            java.util.function.Consumer<HistoryPage> completion) {
+        Connection c = paired.get(desktop.localId);
+        if (closed.get()) return;
+        executor.execute(() -> {
+            if (c == null || !verified(desktop) || paired.get(desktop.localId) != c
+                || c.state != State.CATALOGUE_READY || !row.readable() ||
+                c.catalogue.stream().noneMatch(candidate -> candidate.historyReference != null &&
+                    java.security.MessageDigest.isEqual(candidate.historyReference, row.historyReference)) ||
+                c.share != 0 || c.observer != 0) {
+                postHistory(completion, null);
+                return;
+            }
+            c.readingHistory = true;
+            try {
+                HardwareIdentity endpoint = keys.open(desktop.localId, HardwareIdentity.Usage.ENDPOINT);
+                HardwareIdentity relay = keys.open(desktop.localId, HardwareIdentity.Usage.RELAY);
+                HardwareIdentity approval = keys.open(desktop.localId, HardwareIdentity.Usage.APPROVAL);
+                c.shareFacade = new NativeKeystoreBridge(activity, desktop.localId, endpoint, relay, approval);
+                c.share = nativeLoadHistory(c.shareFacade, localId(desktop.localId),
+                    desktop.relay.toString(), endpoint.spki(), relay.spki(), approval.spki(),
+                    row.historyReference, offset);
+                if (c.share == 0 || closed.get()) { closeHistory(c); postHistory(completion, null); return; }
+                long owner = c.share;
+                schedule(() -> pollHistory(c, owner, completion));
+            } catch (Exception | LinkageError denied) {
+                closeHistory(c);
+                postHistory(completion, null);
+            }
+        });
+    }
+
+    void cancelHistory(Desktop desktop) {
+        Connection c = paired.get(desktop.localId);
+        if (c != null && !closed.get()) executor.execute(() -> closeHistory(c));
+    }
+
+    private void pollHistory(Connection c, long owner, java.util.function.Consumer<HistoryPage> completion) {
+        if (closed.get()) return;
+        if (!c.readingHistory || c.share != owner || !verified(c.desktop)) {
+            postHistory(completion, null);
+            return;
+        }
+        HistoryPage page = null;
+        try {
+            int state = nativeShareState(owner);
+            if (state == 1 || state == 4) { schedule(() -> pollHistory(c, owner, completion)); return; }
+            if (state == 13) page = parseHistory(nativeHistoryPage(owner));
+        } catch (Exception | LinkageError ignored) { }
+        closeHistory(c);
+        postHistory(completion, page);
+    }
+
+    private void closeHistory(Connection c) {
+        if (!c.readingHistory) return;
+        c.readingHistory = false;
+        long owner = c.share;
+        NativeKeystoreBridge facade = c.shareFacade;
+        c.share = 0;
+        c.shareFacade = null;
+        try {
+            if (owner != 0) nativeCancelShares(owner);
+        } finally {
+            if (facade != null) facade.close();
+        }
+    }
+
+    private void postHistory(java.util.function.Consumer<HistoryPage> completion, HistoryPage page) {
+        activity.runOnUiThread(() -> {
+            if (!closed.get() && !activity.isDestroyed()) completion.accept(page);
+        });
+    }
+
+    static final class LaunchChoice {
+        final String project;
+        final String provider;
+        final String profile;
+        private final String reference;
+        LaunchChoice(String project, String provider, String profile, String reference) {
+            this.project = project; this.provider = provider; this.profile = profile; this.reference = reference;
+        }
+        String label() {
+            return project + " · " + (provider.equals("codex") ? "Codex" : provider.equals("claude") ? "Claude" : "OpenCode") + " · " + profile;
+        }
+    }
+
+    boolean canLaunch(Desktop desktop) {
+        Connection c = paired.get(desktop.localId);
+        return c != null && verified(desktop) && c.workbench && c.state == State.CATALOGUE_READY;
+    }
+
+    boolean isLaunching(Desktop desktop) {
+        Connection c = paired.get(desktop.localId);
+        return c != null && verified(desktop) && c.launching;
+    }
+
+    List<LaunchChoice> launchChoices(Desktop desktop) {
+        Connection c = paired.get(desktop.localId);
+        return c != null && verified(desktop) && c.state == State.LAUNCH_READY
+            ? c.launchChoices : Collections.emptyList();
+    }
+
+    void loadSessionLauncher(Desktop desktop, IdentityProvider keys) {
+        Connection c = paired.get(desktop.localId);
+        if (closed.get() || !canLaunch(desktop)) return;
+        executor.execute(() -> {
+            if (closed.get() || !canLaunch(desktop) || c.share != 0 || c.observer != 0) return;
+            c.launching = true;
+            c.refreshAfterManagement = keys;
+            c.archiveCatalogue = false;
+            c.managementOutcome = 0;
+            c.state = State.LOADING_SHARES;
+            changed();
+            try {
+                HardwareIdentity endpoint = keys.open(desktop.localId, HardwareIdentity.Usage.ENDPOINT);
+                HardwareIdentity relay = keys.open(desktop.localId, HardwareIdentity.Usage.RELAY);
+                HardwareIdentity approval = keys.open(desktop.localId, HardwareIdentity.Usage.APPROVAL);
+                c.shareFacade = new NativeKeystoreBridge(activity, desktop.localId, endpoint, relay, approval);
+                c.share = nativeLoadLaunchChoices(c.shareFacade, localId(desktop.localId),
+                    desktop.relay.toString(), endpoint.spki(), relay.spki(), approval.spki());
+                if (c.share == 0 || closed.get()) { stopObserver(c, State.UNAVAILABLE); return; }
+                long owner = c.share;
+                schedule(() -> pollShares(c, owner));
+            } catch (Exception | LinkageError denied) { stopObserver(c, State.UNAVAILABLE); }
+        });
+    }
+
+    void chooseLaunch(Desktop desktop, LaunchChoice choice) {
+        Connection c = paired.get(desktop.localId);
+        if (closed.get() || c == null || !verified(desktop)) return;
+        executor.execute(() -> {
+            if (closed.get() || c.state != State.LAUNCH_READY || c.share == 0
+                || !c.launchChoices.contains(choice)) return;
+            try {
+                if (!nativeChooseShare(c.share, choice.reference)) return;
+                c.selectedOffer = new Offer(c.share, "", choice.profile, Role.CONTROLLER);
+                c.controlContext = controlContext(choice.project, choice.provider);
+                c.requestedControl = true;
+                c.managementOutcome = 3; // If the response is lost, the selected launch is not retried.
+                c.launchChoices = Collections.emptyList();
+                c.state = State.MANAGEMENT_WAITING;
+                changed();
+            } catch (RuntimeException | LinkageError e) { stopObserver(c, State.UNAVAILABLE); }
+        });
+    }
+
+    private static List<LaunchChoice> parseLaunchChoices(String input) throws org.json.JSONException {
+        if (input == null || input.length() > 32768) throw new org.json.JSONException("Invalid launch choices");
+        org.json.JSONArray items = new org.json.JSONArray(input);
+        if (items.length() > 96) throw new org.json.JSONException("Too many launch choices");
+        List<LaunchChoice> result = new java.util.ArrayList<>();
+        java.util.Set<String> distinct = new java.util.HashSet<>();
+        for (int i = 0; i < items.length(); i++) {
+            org.json.JSONObject item = items.getJSONObject(i);
+            String project = item.getString("project");
+            String provider = item.getString("provider");
+            String profile = item.getString("profile");
+            org.json.JSONArray raw = item.getJSONArray("reference");
+            if (item.length() != 4 || !SessionDisplayTitle.valid(project) || !SessionDisplayTitle.valid(profile)
+                || !(provider.equals("codex") || provider.equals("claude") || provider.equals("opencode"))
+                || raw.length() != 16) throw new org.json.JSONException("Invalid launch choice");
+            final char[] digits = "0123456789abcdef".toCharArray();
+            StringBuilder hex = new StringBuilder(32);
+            int bits = 0;
+            for (int j = 0; j < 16; j++) {
+                Object value = raw.get(j);
+                if (!(value instanceof Integer) || (int)value < 0 || (int)value > 255)
+                    throw new org.json.JSONException("Invalid launch reference");
+                int b = (int)value;
+                bits |= b;
+                hex.append(digits[b >>> 4]).append(digits[b & 15]);
+            }
+            String id = hex.toString();
+            if (bits == 0 || !distinct.add(id)) throw new org.json.JSONException("Invalid launch reference");
+            result.add(new LaunchChoice(project, provider, profile, id));
+        }
+        return Collections.unmodifiableList(result);
+    }
+
     static final class ManagementItem {
         final String title;
         final boolean archived;
@@ -278,6 +775,14 @@ final class NativeDesktopBackend implements DesktopBackend {
         Connection c = paired.get(desktop.localId);
         return c != null && verified(desktop) && c.state == State.MANAGEMENT_READY
             ? c.managementRows : Collections.emptyList();
+    }
+
+    ManagementItem takeRequestedManagementRow(Desktop desktop) {
+        Connection c = paired.get(desktop.localId);
+        if (c == null || !verified(desktop) || c.state != State.MANAGEMENT_READY
+            || !c.targetSheetPending.compareAndSet(true, false)) return null;
+        List<ManagementItem> rows = c.managementRows;
+        return rows.size() == 1 ? rows.get(0) : null;
     }
 
     int managementOutcome(Desktop desktop) {
@@ -300,6 +805,31 @@ final class NativeDesktopBackend implements DesktopBackend {
         submitManagedMetadata(desktop, item, "close", null);
     }
 
+    boolean canControlManagement(Desktop desktop, ManagementItem item) {
+        Connection c = paired.get(desktop.localId);
+        return c != null && verified(desktop) && c.state == State.MANAGEMENT_READY
+            && c.requestedManagementReference != null && c.managementRows.contains(item)
+            && !item.archived && "open".equals(item.lifecycle)
+            && java.security.MessageDigest.isEqual(item.reference, c.requestedManagementReference);
+    }
+
+    private boolean canResumeManagement(Connection c, ManagementItem item) {
+        return verified(c.desktop) && c.state == State.MANAGEMENT_READY && !item.archived
+            && "closed".equals(item.lifecycle) && c.requestedManagementReference != null
+            && c.managementRows.contains(item)
+            && java.security.MessageDigest.isEqual(item.reference, c.requestedManagementReference);
+    }
+
+    void controlManagementRun(Desktop desktop, ManagementItem item) {
+        if (canControlManagement(desktop, item)) submitManagedMetadata(desktop, item, "control", null);
+    }
+
+    boolean takeAutoOpenControl(Desktop desktop) {
+        Connection c = paired.get(desktop.localId);
+        long handle = controlHandle(desktop);
+        return c != null && handle != 0 && c.autoOpenControl.compareAndSet(handle, 0);
+    }
+
     void reconnectManagementRun(Desktop desktop, ManagementItem item) {
         if (item.archived || !"open".equals(item.lifecycle)) return;
         submitManagedMetadata(desktop, item, "reconnect", null);
@@ -315,7 +845,7 @@ final class NativeDesktopBackend implements DesktopBackend {
         if (closed.get()) return;
         executor.execute(() -> {
             for (Connection c : paired.values())
-                if (c.state == State.MANAGEMENT_VIEWING || c.requestedProjection)
+                if (c.management || c.launching || c.requestedProjection)
                     stopObserver(c, State.DISCONNECTED);
         });
     }
@@ -325,13 +855,16 @@ final class NativeDesktopBackend implements DesktopBackend {
         if (closed.get() || c == null || !verified(desktop)) return;
         executor.execute(() -> {
             if (closed.get() || c.state != State.MANAGEMENT_READY || c.share == 0 ||
-                !c.managementRows.contains(item)) return;
+                !c.managementRows.contains(item) || ("control".equals(kind) && !canControlManagement(desktop, item)) ||
+                ("resume".equals(kind) && !canResumeManagement(c, item))) return;
             try {
                 org.json.JSONObject body = new org.json.JSONObject().put("action", kind);
                 if (title != null) body.put("title", title);
                 byte[] action = body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
                 if (!nativeSubmitManagement(c.share, item.reference, action)) return;
                 c.requestedProjection = "reconnect".equals(kind);
+                c.requestedControl = "control".equals(kind) || "resume".equals(kind);
+                if (c.requestedControl) c.selectedOffer = new Offer(c.share, "", item.title, Role.CONTROLLER);
                 c.managementOutcome = c.requestedProjection ? 0 : 3;
                 c.managementRows = Collections.emptyList();
                 c.state = State.MANAGEMENT_WAITING;
@@ -386,8 +919,47 @@ final class NativeDesktopBackend implements DesktopBackend {
                         if (rows.stream().anyMatch(row -> row.archived != c.archiveCatalogue)) {
                             stopObserver(c, State.UNAVAILABLE); return;
                         }
+                        byte[] expected = c.requestedManagementReference;
+                        if (expected != null) {
+                            List<ManagementItem> exact = new java.util.ArrayList<>();
+                            for (ManagementItem row : rows)
+                                if (java.security.MessageDigest.isEqual(row.reference, expected)) exact.add(row);
+                            if (exact.size() != 1) {
+                                c.managementOutcome = 2;
+                                stopObserver(c, State.DISCONNECTED);
+                                return;
+                            }
+                            rows = Collections.unmodifiableList(exact);
+                            c.targetSheetPending.set(c.requestedCatalogueAction == null);
+                        }
                         c.managementRows = rows;
                         c.state = State.MANAGEMENT_READY;
+                        MobileSessionActions direct = c.requestedCatalogueAction;
+                        String title = c.requestedCatalogueTitle;
+                        String expectedLifecycle = c.requestedCatalogueLifecycle;
+                        c.requestedCatalogueAction = null;
+                        c.requestedCatalogueTitle = null;
+                        c.requestedCatalogueLifecycle = null;
+                        if (direct != null) {
+                            if (rows.size() != 1 || rows.get(0).archived
+                                || !java.util.Objects.equals(expectedLifecycle, rows.get(0).lifecycle)) {
+                                c.managementOutcome = 2;
+                                stopObserver(c, State.DISCONNECTED);
+                                return;
+                            }
+                            String kind = direct == MobileSessionActions.RESUME_CLOSED ? "resume"
+                                : direct == MobileSessionActions.CONTINUE_WRITABLE ? "control"
+                                : direct == MobileSessionActions.CLOSE ? "close"
+                                : direct == MobileSessionActions.ARCHIVE ? "archive" : "rename";
+                            submitManagedMetadata(c.desktop, rows.get(0), kind, title);
+                        } else changed();
+                    }
+                    break;
+                case 12:
+                    if (!c.launching) { stopObserver(c, State.UNAVAILABLE); return; }
+                    if (c.state != State.LAUNCH_READY) {
+                        c.launchChoices = parseLaunchChoices(nativeLaunchChoices(owner));
+                        c.state = State.LAUNCH_READY;
                         changed();
                     }
                     break;
@@ -408,13 +980,20 @@ final class NativeDesktopBackend implements DesktopBackend {
                     }
                     break;
                 case 7:
-                    if (!c.management) { stopObserver(c, State.UNAVAILABLE); return; }
+                    if (!c.management && !c.launching) { stopObserver(c, State.UNAVAILABLE); return; }
                     int outcome = nativeManagementOutcome(owner);
                     c.managementOutcome = c.requestedProjection ? 0 : (outcome >= 1 && outcome <= 3 ? outcome : 3);
+                    IdentityProvider refresh = c.managementOutcome == 1 ? c.refreshAfterManagement : null;
+                    boolean archived = c.archiveCatalogue;
                     stopObserver(c, State.DISCONNECTED);
+                    // Re-read the affected list after a confirmed action; never replay it.
+                    if (refresh != null) schedule(() -> {
+                        if (paired.get(c.desktop.localId) == c && c.state == State.DISCONNECTED)
+                            loadShares(c.desktop, refresh, archived);
+                    });
                     return;
                 case 4:
-                    if (c.management) break;
+                    if (c.management || c.launching) break;
                     if (c.state != State.AWAITING_OBSERVER) {
                         c.state = State.AWAITING_OBSERVER;
                         c.offers = Collections.emptyList();
@@ -423,6 +1002,14 @@ final class NativeDesktopBackend implements DesktopBackend {
                     break;
                 case 6:
                     c.catalogue = parseCatalogue(nativeCatalogueRows(owner));
+                    String projects = nativeProjectRows(owner);
+                    c.workbench = projects != null;
+                    if (projectForeground) {
+                        if (projects != null) {
+                            c.projects = parseProjectRows(projects);
+                            c.projectReadState = ProjectReadState.READY;
+                        }
+                    }
                     c.share = 0;
                     nativeCancelShares(owner);
                     if (c.shareFacade != null) c.shareFacade.close();
@@ -435,7 +1022,13 @@ final class NativeDesktopBackend implements DesktopBackend {
                     return;
                 case 5:
                     c.observer = nativeShareObserverHandle(owner);
-                    if (c.observer == 0) { stopObserver(c, State.UNAVAILABLE); return; }
+                    if (c.observer == 0 || ((c.management || c.launching) && !c.requestedControl)) { stopObserver(c, State.UNAVAILABLE); return; }
+                    if (c.requestedControl) {
+                        c.management = false;
+                        c.launching = false;
+                        c.requestedControl = false;
+                        c.autoOpenControl.set(c.observer);
+                    }
                     c.offers = Collections.emptyList();
                     long observer = c.observer;
                     schedule(() -> pollObserver(c, observer));
@@ -458,13 +1051,52 @@ final class NativeDesktopBackend implements DesktopBackend {
             org.json.JSONObject item = items.getJSONObject(i);
             Object title = item.get("title");
             Object state = item.get("lifecycle");
-            if (item.length() != 2 || !(title instanceof String) ||
+            boolean hasReference = item.has("reference");
+            boolean hasHistory = item.has("history_reference");
+            boolean hasProvider = item.has("provider");
+            boolean hasProject = item.has("project_label");
+            boolean hasActivity = item.has("activity_ms");
+            Object activity = hasActivity ? item.get("activity_ms") : null;
+            Object provider = hasProvider ? item.get("provider") : null;
+            Object project = hasProject ? item.get("project_label") : null;
+            if (item.length() != 2 + (hasReference ? 1 : 0) + (hasHistory ? 1 : 0)
+                + (hasProvider ? 1 : 0) + (hasProject ? 1 : 0) + (hasActivity ? 1 : 0) ||
+                (hasActivity && (!(activity instanceof Long) || (long)activity < 946684800000L || (long)activity > 253402300799999L)) ||
+                (hasProvider && !("codex".equals(provider) || "claude".equals(provider) || "opencode".equals(provider))) ||
+                (hasProject && (!hasProvider || !(project instanceof String) || !validCatalogueProject((String)project))) ||
+                !(title instanceof String) ||
                 !("open".equals(state) || "closed".equals(state) || "history".equals(state)) ||
-                !SessionDisplayTitle.valid((String) title))
+                !SessionDisplayTitle.valid((String) title) || (hasReference && !("open".equals(state) || "closed".equals(state))))
                 throw new org.json.JSONException("Invalid catalogue row");
-            rows.add(new CatalogueRow((String)title, (String)state));
+            byte[] reference = hasReference ? parseCatalogueReference(item.getJSONArray("reference")) : null;
+            byte[] history = hasHistory ? parseCatalogueReference(item.getJSONArray("history_reference")) : null;
+            if (reference != null && history != null && java.security.MessageDigest.isEqual(reference, history))
+                throw new org.json.JSONException("References must be purpose-specific");
+            rows.add(new CatalogueRow((String)title, (String)state, reference, history, (String)provider, (String)project, hasActivity ? (long)activity : 0L));
         }
         return Collections.unmodifiableList(rows);
+    }
+
+    private static boolean validCatalogueProject(String label) {
+        return !label.isEmpty() && label.equals(label.trim()) && !".".equals(label) && !"..".equals(label)
+            && label.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 96
+            && label.codePoints().noneMatch(c -> c == '/' || c == 92 || c == ':' || Character.isISOControl(c)
+                || c == 0x200e || c == 0x200f || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069));
+    }
+
+    private static byte[] parseCatalogueReference(org.json.JSONArray array) throws org.json.JSONException {
+        if (array.length() != 32) throw new org.json.JSONException("Invalid reference");
+        byte[] id = new byte[32];
+        int nonzero = 0;
+        for (int j = 0; j < 32; j++) {
+            Object raw = array.get(j);
+            if (!(raw instanceof Integer) || (int)raw < 0 || (int)raw > 255)
+                throw new org.json.JSONException("Invalid reference");
+            nonzero |= (int)raw;
+            id[j] = (byte)(int)raw;
+        }
+        if (nonzero == 0) throw new org.json.JSONException("Invalid reference");
+        return id;
     }
 
     private static List<Offer> parseOffers(long owner, String input) throws org.json.JSONException {
@@ -517,8 +1149,22 @@ final class NativeDesktopBackend implements DesktopBackend {
                     c.snapshot = new Session("current-session", c.selectedOffer.label, literal, frameId);
                 } else c.snapshot = new Session("current-session", c.selectedOffer.label, text, 0);
             }
+            boolean dialogueChanged = false;
+            if (controller) {
+                c.dialogueEligible = nativeDialogueEligible(observer);
+                String dialogue = nativeTakeDialoguePage(observer);
+                if (dialogue != null) {
+                    DialogueSnapshot page = parseDialogue(dialogue);
+                    synchronized (c) {
+                        if (c.dialogueOffset == page.offset && c.observer == observer) {
+                            c.dialogue = page;
+                            dialogueChanged = true;
+                        }
+                    }
+                }
+            }
             State connected = controller ? State.CONTROLLING : State.OBSERVING;
-            if (c.state != connected || text != null) {
+            if (c.state != connected || text != null || dialogueChanged) {
                 c.state = connected;
                 changed();
             }
@@ -526,10 +1172,56 @@ final class NativeDesktopBackend implements DesktopBackend {
         } catch (Exception | LinkageError e) { stopObserver(c); }
     }
 
+    private static String controlContext(String project, String provider) {
+        String cli = RemoteHomeView.providerName(provider);
+        return project == null ? cli : cli.isEmpty() ? project : project + " · " + cli;
+    }
+
+    String controlTitle(Desktop desktop) {
+        Connection c = paired.get(desktop.localId);
+        return c != null && controlHandle(desktop) != 0 && c.selectedOffer != null ? c.selectedOffer.label : "";
+    }
+
+    String controlContext(Desktop desktop) {
+        Connection c = paired.get(desktop.localId);
+        return c != null && controlHandle(desktop) != 0 ? c.controlContext : "";
+    }
+
     long controlHandle(Desktop desktop) {
         Connection c = paired.get(desktop.localId);
         return verified(desktop) && c.state == State.CONTROLLING && c.observer != c.stopRequestedHandle
             ? c.observer : 0;
+    }
+
+    boolean dialogueEligible(Desktop desktop, long handle) {
+        Connection c = paired.get(desktop.localId);
+        return c != null && controlHandle(desktop) == handle && c.dialogueEligible;
+    }
+
+    DialogueSnapshot dialogue(Desktop desktop, long handle) {
+        Connection c = paired.get(desktop.localId);
+        if (c == null || controlHandle(desktop) != handle) return null;
+        DialogueSnapshot result = c.dialogue;
+        return result != null && result.offset == c.dialogueOffset ? result : null;
+    }
+
+    boolean changeDialogue(Desktop desktop, long handle, int offset) {
+        Connection c = paired.get(desktop.localId);
+        if (c == null || handle == 0 || controlHandle(desktop) != handle) return false;
+        try {
+            synchronized (c) {
+                if (controlHandle(desktop) != handle
+                    || !TerminalViewMode.canSwitch(c.dialogueOffset, offset, c.dialogueEligible)
+                    || !nativeSetDialoguePage(handle, offset))
+                    return false;
+                c.dialogueOffset = offset;
+                c.dialogue = null;
+                c.panelReady = false;
+                return true;
+            }
+        } catch (RuntimeException | LinkageError closed) {
+            return false;
+        }
     }
 
     boolean controllerReady(Desktop desktop, long handle) {
@@ -656,16 +1348,35 @@ final class NativeDesktopBackend implements DesktopBackend {
         c.shareFacade = null;
         c.snapshot = null;
         c.selectedOffer = null;
+        c.controlContext = "";
         c.inputPending = false;
         c.inputUncertain = false;
         c.panelReady = false;
         c.lastConfirmedFrame = 0;
+        c.dialogue = null;
+        c.dialogueEligible = false;
+        c.dialogueOffset = -1;
         c.offers = Collections.emptyList();
         c.catalogue = Collections.emptyList();
+        c.projects = Collections.emptyList();
+        c.projectReadState = ProjectReadState.IDLE;
+        c.readingProjects = false;
+        c.readingHistory = false;
         c.managementRows = Collections.emptyList();
+        c.requestedManagementReference = null;
+        c.requestedCatalogueAction = null;
+        c.requestedCatalogueTitle = null;
+        c.requestedCatalogueLifecycle = null;
+        c.targetSheetPending.set(false);
         c.managementProjection = null;
         c.requestedProjection = false;
+        c.requestedControl = false;
+        c.autoOpenControl.set(0);
         c.management = false;
+        c.launching = false;
+        c.workbench = false;
+        c.launchChoices = Collections.emptyList();
+        c.refreshAfterManagement = null;
         c.state = terminal;
         try {
             if (observer != 0) nativeCancelObserver(observer);
@@ -695,10 +1406,12 @@ final class NativeDesktopBackend implements DesktopBackend {
     }
 
     void cancelEnrollment(java.util.function.Consumer<Boolean> completion) {
-        if (!closed.get()) executor.execute(() -> {
+        PairingDispatch dispatch = pairingDispatch;
+        if (dispatch == null || closed.get()) return;
+        dispatch.cancelBeforeSend();
+        executor.execute(() -> {
             Attempt attempt = pending;
-            // 若当前没有配对请求，终态回调已经进入队列。
-            if (attempt == null) return;
+            if (attempt == null || attempt.dispatch != dispatch) return;
             boolean removed = false;
             try { removed = recovery.remove(attempt.id); }
             catch (RuntimeException ignored) { /* 无法确认记录已移除时，不报告取消成功。 */ }
@@ -738,10 +1451,12 @@ final class NativeDesktopBackend implements DesktopBackend {
         final PairingRecoveryLink link;
         final UUID id;
         final EnrollmentCallback callback;
+        final PairingDispatch dispatch;
         long handle;
         NativeKeystoreBridge facade;
-        Attempt(PairingInvite invite, UUID id, EnrollmentCallback callback) {
+        Attempt(PairingInvite invite, UUID id, EnrollmentCallback callback, PairingDispatch dispatch) {
             this.id = id;
+            this.dispatch = dispatch;
             this.link = new PairingRecoveryLink(id, invite.relay,
                 invite.hostEndpointId != null ? invite.hostEndpointId : invite.hostFingerprintPrefix);
             this.callback = callback;
@@ -756,17 +1471,36 @@ final class NativeDesktopBackend implements DesktopBackend {
         NativeKeystoreBridge shareFacade;
         volatile List<Offer> offers = Collections.emptyList();
         volatile List<CatalogueRow> catalogue = Collections.emptyList();
+        volatile List<ProjectRow> projects = Collections.emptyList();
+        volatile ProjectReadState projectReadState = ProjectReadState.IDLE;
+        volatile boolean readingProjects;
+        boolean readingHistory;
         volatile List<ManagementItem> managementRows = Collections.emptyList();
+        byte[] requestedManagementReference;
+        MobileSessionActions requestedCatalogueAction;
+        String requestedCatalogueTitle;
+        String requestedCatalogueLifecycle;
+        final java.util.concurrent.atomic.AtomicBoolean targetSheetPending = new java.util.concurrent.atomic.AtomicBoolean();
         volatile boolean management;
+        volatile boolean launching;
+        volatile boolean workbench;
+        volatile List<LaunchChoice> launchChoices = Collections.emptyList();
         volatile int managementOutcome;
+        IdentityProvider refreshAfterManagement;
         volatile boolean requestedProjection;
+        volatile boolean requestedControl;
+        final java.util.concurrent.atomic.AtomicLong autoOpenControl = new java.util.concurrent.atomic.AtomicLong();
         volatile String managementProjection;
         volatile boolean archiveCatalogue;
         volatile long observer;
         volatile long stopRequestedHandle;
         Offer selectedOffer;
+        String controlContext = "";
         volatile boolean panelReady;
         long lastConfirmedFrame;
+        volatile boolean dialogueEligible;
+        volatile int dialogueOffset = -1;
+        volatile DialogueSnapshot dialogue;
         boolean inputPending;
         boolean inputUncertain;
         volatile State state = State.DISCONNECTED;
@@ -797,11 +1531,23 @@ final class NativeDesktopBackend implements DesktopBackend {
     static native int nativeShareState(long handle);
     static native String nativeShareOffers(long handle);
     static native String nativeCatalogueRows(long handle);
+    static native long nativeLoadLaunchChoices(NativeKeystoreBridge facade, byte[] localId,
+        String origin, byte[] endpoint, byte[] relay, byte[] approval);
+    static native String nativeLaunchChoices(long handle);
+    static native long nativeLoadHistory(NativeKeystoreBridge facade, byte[] localId, String origin,
+        byte[] endpoint, byte[] relay, byte[] approval, byte[] reference, int offset);
+    static native String nativeHistoryPage(long handle);
+    static native long nativeLoadProjects(NativeKeystoreBridge facade, byte[] localId,
+        String canonicalWss, byte[] endpointSpki, byte[] relaySpki, byte[] approvalSpki);
+    static native String nativeProjectRows(long handle);
     static native boolean nativeChooseShare(long handle, String offer);
     static native long nativeShareObserverHandle(long handle);
     static native void nativeCancelShares(long handle);
     static native int nativeViewerRole(long handle);
     static native String nativeTakeControllerFrame(long handle);
+    static native boolean nativeDialogueEligible(long handle);
+    static native boolean nativeSetDialoguePage(long handle, int offset);
+    static native String nativeTakeDialoguePage(long handle);
     static native boolean nativeConfirmControllerFrame(long handle, long frameId);
     static native long nativeQueueControllerText(long handle, String text);
     static native long nativeQueueControllerKey(long handle, int key);

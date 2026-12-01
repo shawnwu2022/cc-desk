@@ -9,6 +9,9 @@ use crate::cli::{
     types::{CliKind, SafeError, WireU64},
     workspace::RegisteredProject,
 };
+use cc_desk_remote_security::workspace_display::{
+    project_display_rows, WorkspaceProjectRow, WorkspaceProvider,
+};
 use std::sync::Arc;
 
 const PROJECT_BATCH: usize = 64;
@@ -59,6 +62,111 @@ fn management_targets(
 }
 
 impl NativeRuntime {
+    /// Desktop-only until a distinct, opted-in mobile project capability is installed.
+    #[allow(dead_code)]
+    pub(crate) fn read_workbench_history_page(
+        &self,
+        caller: &CallerIdentity,
+        portfolio: &ManagementPortfolio,
+        locator: cc_desk_remote_security::session_catalogue::LiveCatalogueLocator,
+        epoch: WireU64,
+        offset: u32,
+        original: Option<&crate::cli::run_registry::RunKey>,
+        check_pair: impl Fn() -> Result<(), SafeError>,
+    ) -> Result<cc_desk_remote_security::workbench_history::TranscriptPage, SafeError> {
+        use cc_desk_remote_security::workbench_history::{HistoryMessage, TranscriptPage};
+        let check = || {
+            check_pair()?;
+            self.check_owner_management_portfolio(caller, portfolio)?;
+            check_pair()
+        };
+        check()?;
+        let mut sources = portfolio
+            .sources
+            .iter()
+            .filter(|source| source.key() == locator.source);
+        let source = sources
+            .next()
+            .ok_or_else(|| error("REMOTE_HISTORY_SELECTION_EXPIRED"))?;
+        if sources.next().is_some() {
+            return Err(error("REMOTE_HISTORY_SELECTION_EXPIRED"));
+        }
+        let (messages, has_more) = self.projections.read_workbench_transcript(
+            caller,
+            source,
+            locator.physical,
+            epoch,
+            offset,
+            original,
+            check,
+        )?;
+        Ok(TranscriptPage {
+            has_more,
+            messages: messages
+                .into_iter()
+                .map(|(assistant, text, truncated)| HistoryMessage {
+                    assistant,
+                    text,
+                    truncated,
+                })
+                .collect(),
+        })
+    }
+
+    pub(crate) fn build_owner_workspace_display(
+        &self,
+        caller: &CallerIdentity,
+        portfolio: &ManagementPortfolio,
+        check_project_pair: impl Fn() -> Result<(), SafeError>,
+    ) -> Result<Vec<WorkspaceProjectRow>, SafeError> {
+        let check = || {
+            check_project_pair()?;
+            self.check_owner_management_portfolio(caller, portfolio)?;
+            self.check_owner_catalogue_sources(caller, portfolio)?;
+            check_project_pair()
+        };
+        check()?;
+        let document = self.service.repository().read()?;
+        if document.revision != portfolio.workspace_revision {
+            return Err(error("REMOTE_MANAGEMENT_SCOPE_CHANGED"));
+        }
+
+        let mut projects = std::collections::BTreeMap::<&str, Vec<WorkspaceProvider>>::new();
+        for retained in &portfolio.sources {
+            let source = retained.source();
+            let ScopeTarget::Profile { project_ids, .. } = &source.target else {
+                return Err(error("REMOTE_MANAGEMENT_SCOPE_CHANGED"));
+            };
+            let provider = match source.cli {
+                CliKind::Claude => WorkspaceProvider::Claude,
+                CliKind::Codex => WorkspaceProvider::Codex,
+                CliKind::Opencode => WorkspaceProvider::OpenCode,
+                _ => return Err(error("REMOTE_MANAGEMENT_SCOPE_CHANGED")),
+            };
+            for id in project_ids {
+                let providers = projects.entry(id.as_str()).or_default();
+                if !providers.contains(&provider) {
+                    providers.push(provider);
+                }
+            }
+        }
+        let aliases = projects.iter().map(|(&id, providers)| {
+            let alias = match document
+                .registered_projects
+                .get(id)
+                .map(|project| &project.alias)
+            {
+                Some(Override::Set(alias)) => alias.as_str(),
+                _ => "",
+            };
+            (alias, providers.as_slice())
+        });
+        let rows =
+            project_display_rows(aliases).map_err(|_| error("REMOTE_WORKSPACE_DISPLAY_LIMIT"))?;
+        check()?;
+        Ok(rows)
+    }
+
     pub(crate) fn retain_owner_management_portfolio(
         &self,
         caller: &CallerIdentity,
@@ -94,6 +202,225 @@ impl NativeRuntime {
             return Err(error("REMOTE_MANAGEMENT_SCOPE_CHANGED"));
         }
         Ok(())
+    }
+}
+
+pub(crate) struct WorkbenchLaunchTarget {
+    pub(crate) choice: cc_desk_remote_security::workbench_launch::LaunchChoice,
+    project_id: String,
+    profile_id: String,
+    profile_revision: WireU64,
+    cli: CliKind,
+}
+
+impl NativeRuntime {
+    pub(crate) fn workbench_launch_choices(
+        &self,
+        caller: &CallerIdentity,
+        portfolio: &ManagementPortfolio,
+        current: &dyn Fn() -> Result<(), SafeError>,
+    ) -> Result<Vec<WorkbenchLaunchTarget>, SafeError> {
+        use crate::cli::profiles::Launcher;
+        use cc_desk_remote_security::workspace_display::ProjectDisplayAlias;
+        current()?;
+        self.check_owner_management_portfolio(caller, portfolio)?;
+        self.check_owner_catalogue_sources(caller, portfolio)?;
+        let document = self.service.repository().read()?;
+        if document.revision != portfolio.workspace_revision {
+            return Err(error("REMOTE_MANAGEMENT_SCOPE_CHANGED"));
+        }
+        let mut exact = std::collections::BTreeSet::new();
+        let mut rows = Vec::new();
+        for retained in &portfolio.sources {
+            current()?;
+            let source = retained.source();
+            let ScopeTarget::Profile {
+                project_ids,
+                profile_id,
+                expected_profile_revision,
+            } = &source.target
+            else {
+                return Err(error("REMOTE_MANAGEMENT_SCOPE_CHANGED"));
+            };
+            let profile = document
+                .profiles
+                .get(profile_id)
+                .ok_or_else(|| error("REMOTE_MANAGEMENT_SCOPE_CHANGED"))?;
+            if profile.revision != *expected_profile_revision || profile.cli != source.cli {
+                return Err(error("REMOTE_MANAGEMENT_SCOPE_CHANGED"));
+            }
+            if !matches!(profile.launcher, Launcher::Native)
+                || matches!(profile.skip_permissions, Override::Set(true))
+                || matches!(&profile.default_args, Override::Set(args) if !args.is_empty())
+            {
+                continue;
+            }
+            let provider = match source.cli {
+                CliKind::Claude => WorkspaceProvider::Claude,
+                CliKind::Codex => WorkspaceProvider::Codex,
+                CliKind::Opencode => WorkspaceProvider::OpenCode,
+                _ => continue,
+            };
+            let Some(profile_alias) = ProjectDisplayAlias::from_explicit(&profile.name) else {
+                continue;
+            };
+            for id in project_ids {
+                let project = document
+                    .registered_projects
+                    .get(id)
+                    .ok_or_else(|| error("REMOTE_MANAGEMENT_SCOPE_CHANGED"))?;
+                let Override::Set(alias) = &project.alias else {
+                    continue;
+                };
+                let Some(alias) = ProjectDisplayAlias::from_explicit(alias) else {
+                    continue;
+                };
+                if project.host_id != "local"
+                    || matches!(project.hidden, Override::Set(true))
+                    || admit_project(project).is_err()
+                    || !exact.insert((id.as_str(), profile_id.as_str()))
+                {
+                    continue;
+                }
+                rows.push(WorkbenchLaunchTarget {
+                    choice: cc_desk_remote_security::workbench_launch::LaunchChoice {
+                        reference: *uuid::Uuid::new_v4().as_bytes(),
+                        project: alias.as_str().to_owned(),
+                        provider,
+                        profile: profile_alias.as_str().to_owned(),
+                    },
+                    project_id: id.clone(),
+                    profile_id: profile_id.clone(),
+                    profile_revision: profile.revision,
+                    cli: source.cli,
+                });
+                if rows.len() > 96 {
+                    return Err(error("REMOTE_WORKBENCH_LAUNCH_LIMIT"));
+                }
+            }
+        }
+        current()?;
+        Ok(rows)
+    }
+
+    pub(crate) fn launch_workbench_session(
+        &self,
+        caller: &CallerIdentity,
+        portfolio: &ManagementPortfolio,
+        target: WorkbenchLaunchTarget,
+        current: &dyn Fn() -> Result<(), SafeError>,
+        reserve: &dyn Fn(crate::run_supervisor::NativeRunAdmission) -> bool,
+    ) -> cc_desk_remote_security::workbench_launch::LaunchResult {
+        use crate::cli::{
+            output_route::OutputRoutes,
+            profiles::Launcher,
+            run_registry::LaunchPhase,
+            types::{LaunchAction, LaunchRequest},
+        };
+        use cc_desk_remote_security::workbench_launch::LaunchResult;
+        let target_current = || {
+            current()?;
+            self.check_owner_management_portfolio(caller, portfolio)?;
+            self.check_owner_catalogue_sources(caller, portfolio)?;
+            let document = self.service.repository().read()?;
+            if document.revision != portfolio.workspace_revision {
+                return Err(error("REMOTE_MANAGEMENT_SCOPE_CHANGED"));
+            }
+            let project = document
+                .registered_projects
+                .get(&target.project_id)
+                .ok_or_else(|| error("REMOTE_LAUNCH_NOT_ALLOWED"))?;
+            let profile = document
+                .profiles
+                .get(&target.profile_id)
+                .ok_or_else(|| error("REMOTE_LAUNCH_NOT_ALLOWED"))?;
+            if project.host_id != "local"
+                || matches!(project.hidden, Override::Set(true))
+                || profile.revision != target.profile_revision
+                || profile.cli != target.cli
+                || !matches!(profile.launcher, Launcher::Native)
+            {
+                return Err(error("REMOTE_LAUNCH_NOT_ALLOWED"));
+            }
+            admit_project(project)?;
+            current()?;
+            Ok::<_, SafeError>(project.selected_path.clone())
+        };
+        let Ok(path) = target_current() else {
+            return LaunchResult::Denied;
+        };
+        let Some(path) = path.to_str() else {
+            return LaunchResult::Denied;
+        };
+        let create = LaunchRequest {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            tab_id: uuid::Uuid::new_v4().to_string(),
+            run_id: uuid::Uuid::new_v4().to_string(),
+            generation: 1,
+            profile_id: target.profile_id.clone(),
+            expected_profile_revision: target.profile_revision,
+            cli: target.cli,
+            launch_cwd: path.to_owned(),
+            action: LaunchAction::New,
+            extra_args: Vec::new(),
+            cols: 100,
+            rows: 30,
+        };
+        let guard = || {
+            if target_current()?.to_str() != Some(path) {
+                return Err(error("REMOTE_LAUNCH_NOT_ALLOWED"));
+            }
+            Ok(())
+        };
+        let sink = OutputRoutes::new(1);
+        let disconnect = self.binding().ok();
+        let selected_caller = caller.clone();
+        match self.service.start_workbench_managed(
+            caller,
+            &create,
+            |_| {
+                sink.bind(
+                    1,
+                    Box::new(move || {
+                        disconnect
+                            .as_ref()
+                            .ok_or_else(|| error("REMOTE_LAUNCH_NOT_ALLOWED"))?
+                            .check_admitted(&selected_caller)
+                    }),
+                    || Ok(tauri::ipc::Channel::new(|_| Ok(()))),
+                )
+            },
+            &self.owned_job_starts,
+            &guard,
+        ) {
+            Ok(receipt) if receipt.phase == LaunchPhase::Running => {
+                if guard().is_ok() {
+                    if let (Some(supervisor), Ok(access)) =
+                        (&self.supervisor, self.service.access(caller, &receipt.run))
+                    {
+                        if let Ok(run) = supervisor.admit_remote_run(access, &receipt.run) {
+                            if reserve(run) {
+                                return LaunchResult::WithController(target.choice.reference);
+                            }
+                        }
+                    }
+                }
+                LaunchResult::Started
+            }
+            Err(err)
+                if matches!(
+                    err.code.as_str(),
+                    "REMOTE_LAUNCH_NOT_ALLOWED"
+                        | "REMOTE_LAUNCH_PROFILE_UNSAFE"
+                        | "REMOTE_MANAGEMENT_SCOPE_CHANGED"
+                        | "PROJECT_IDENTITY_CHANGED"
+                        | "FORBIDDEN"
+                ) =>
+            {
+                LaunchResult::Denied
+            }
+            _ => LaunchResult::Unknown,
+        }
     }
 }
 

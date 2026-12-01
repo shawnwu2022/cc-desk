@@ -40,11 +40,23 @@ function shareCatalogueWith(device: ApprovedDevice, archived = false) {
 }
 const advancedSharing = ref(false)
 const terminalSharing = ref(false)
-const showAdvancedSharing = computed(() => !verified.value?.startOrdinaryCatalogueRead || advancedSharing.value)
-const showTerminalSharing = computed(() => !verified.value?.startOrdinaryCatalogueRead || terminalSharing.value)
+const fullAccessPairing = computed(() => snapshot.value?.fullAccessPairing === true && !!verified.value?.approveFullAccess)
+const showAdvancedSharing = computed(() => !fullAccessPairing.value && (!verified.value?.startOrdinaryCatalogueRead || advancedSharing.value))
+const showTerminalSharing = computed(() => !fullAccessPairing.value && (!verified.value?.startOrdinaryCatalogueRead || terminalSharing.value))
 function startOrdinaryCatalogueWith(device: ApprovedDevice) {
   if (!verified.value?.startOrdinaryCatalogueRead || device.sharing !== 'none' || device.revocationPending) return
   void perform(handle => handle.startOrdinaryCatalogueRead!(device), true)
+}
+const projectSlotBusy = computed(() => snapshot.value?.devices.some(device => device.sharing !== 'none') ?? true)
+function shareProjectsWith(device: ApprovedDevice) {
+  if (projectSlotBusy.value || device.revocationPending) return
+  void perform(handle => {
+    const current = snapshot.value?.devices.find(row => row.tunnel === device.tunnel
+      && row.phoneId === device.phoneId && row.endpointBinding === device.endpointBinding)
+    if (projectSlotBusy.value || !current || current.revocationPending || !handle.startWorkspaceRead)
+      return handle.current()
+    return handle.startWorkspaceRead(current)
+  }, true)
 }
 function startManagementWith(device: ApprovedDevice) {
   if (!verified.value?.startManagement) return
@@ -115,11 +127,14 @@ function boundNativePairing(ticket: string, origin: string): VerifiedPairing {
     create: minutes => request('create', { minutes }),
     cancel: inviteId => request('cancel', { inviteId }),
     approve: (target, scopeChoiceId, shareOrdinary) => request('approve', { target, scopeChoiceId, ...(shareOrdinary ? { shareOrdinary: true } : {}) }),
+    approveFullAccess: target => request('approveFullAccess', { target }),
+    upgradeFullAccess: device => request('upgradeFullAccess', { target: target(device) }),
     reject: target => request('reject', { target }),
     revoke: device => request('revoke', { target: target(device) }),
     share: (device, runs) => request('startSharing', { target: target(device), runs }),
     shareCatalogue: (device, scope, mode) => request('startCatalogueRead', { target: target(device), scope, ...(mode ? { mode } : {}) }),
     startOrdinaryCatalogueRead: device => request('startOrdinaryCatalogueRead', { target: target(device) }),
+    startWorkspaceRead: device => request('startWorkspaceRead', { target: target(device) }),
     startManagement: device => request('startManagement', { target: target(device) }),
     stopSharing: () => request('stopSharing'),
   }
@@ -393,6 +408,20 @@ function create() {
   const value = Number(minutes.value)
   if (snapshot.value && !inviteLive.value && (value === 1 || value === 5 || value === 10)) void perform(handle => handle.create(value))
 }
+function approveFullAccess(request: PendingPairing) {
+  if (!fullAccessPairing.value || !inviteLive.value || request.inviteId !== invite.value?.inviteId) return
+  void perform(handle => {
+    if (!handle.approveFullAccess) throw new Error('REMOTE_PAIRING_LOCKED')
+    return handle.approveFullAccess(request)
+  }, true)
+}
+function upgradeFullAccess(device: ApprovedDevice) {
+  if (!fullAccessPairing.value || device.fullAccessRecorded !== false || device.revocationPending) return
+  void perform(handle => {
+    if (!handle.upgradeFullAccess) throw new Error('REMOTE_PAIRING_LOCKED')
+    return handle.upgradeFullAccess(device)
+  })
+}
 function decide(request: PendingPairing, approve: boolean, shareOrdinary = false) {
   const active = invite.value
   if (active && active.inviteId === request.inviteId && active.expiresUnixMs > Date.now()) {
@@ -463,11 +492,11 @@ function cancel() {
         </template>
         <template v-if="!inviteLive && !setupExpired">
           <div class="actions"><AppButton variant="primary" :disabled="busy" @click="create">{{ t(invite ? 'remotePairingRegenerate' : 'remotePairingCreate') }}</AppButton></div>
-          <details><summary>{{ t('remotePairingAdvanced') }}</summary>
+          <details v-if="!fullAccessPairing"><summary>{{ t('remotePairingAdvanced') }}</summary>
             <AppSelect v-model="minutes" :label="t('remotePairingTtl')" :options="ttlOptions" :disabled="busy" />
           </details>
         </template>
-        <AppButton v-if="!setupExpired && verified?.startOrdinaryCatalogueRead && (snapshot.devices.length || snapshot.pending.length)"
+        <AppButton v-if="!fullAccessPairing && !setupExpired && verified?.startOrdinaryCatalogueRead && (snapshot.devices.length || snapshot.pending.length)"
           data-toggle-advanced-sharing :aria-expanded="advancedSharing" :disabled="busy" @click="toggleAdvancedSharing">
           {{ t(advancedSharing ? 'remoteHideAdvancedSharing' : 'remoteShowAdvancedSharing') }}
         </AppButton>
@@ -485,7 +514,10 @@ function cancel() {
               <dt>{{ t('remotePairingBinding') }}</dt><dd><code>{{ request.endpointBinding }}</code></dd>
             </dl></details>
             <div class="actions">
-              <AppButton v-if="verified?.startOrdinaryCatalogueRead" variant="primary" data-pair-and-share
+              <AppButton v-if="fullAccessPairing" variant="primary" data-approve-full-access
+                :disabled="busy || !inviteLive || request.inviteId !== invite?.inviteId"
+                @click="approveFullAccess(request)">{{ t('remotePairingApproveFullAccess') }}</AppButton>
+              <AppButton v-else-if="verified?.startOrdinaryCatalogueRead" variant="primary" data-pair-and-share
                 :disabled="busy || !inviteLive || request.inviteId !== invite?.inviteId"
                 @click="decide(request, true, true)">{{ t('remotePairAndShareOrdinary') }}</AppButton>
               <AppButton v-if="showAdvancedSharing" :disabled="busy || !inviteLive || !scopeValid || request.inviteId !== invite?.inviteId"
@@ -497,8 +529,8 @@ function cancel() {
         </ul>
         </template>
         <h3>{{ t('remotePairingDevices') }}</h3>
-        <p v-if="snapshot.ordinaryShareUnavailable" role="status">{{ t('remotePairAndShareUnavailable') }}</p>
-        <AppButton v-if="!setupExpired && verified?.startOrdinaryCatalogueRead && verified?.share && snapshot.devices.some(device => !device.revocationPending)"
+        <p v-if="snapshot.ordinaryShareUnavailable" role="status">{{ t(fullAccessPairing ? 'remotePairingWorkbenchUnavailable' : 'remotePairAndShareUnavailable') }}</p>
+        <AppButton v-if="!fullAccessPairing && !setupExpired && verified?.startOrdinaryCatalogueRead && verified?.share && snapshot.devices.some(device => !device.revocationPending)"
           data-toggle-terminal-sharing :aria-expanded="terminalSharing" :disabled="busy" @click="toggleTerminalSharing">
           {{ t(terminalSharing ? 'remoteHideTerminalSharing' : 'remoteShowTerminalSharing') }}
         </AppButton>
@@ -533,6 +565,7 @@ function cancel() {
             </form>
             <AppButton v-else data-device-alias-edit @click="editDeviceAlias(device)">{{ t('remoteDeviceAliasEdit') }}</AppButton>
             <p v-if="device.revocationPending" role="status">{{ t('remotePairingRevokePending') }}</p>
+            <p v-else-if="fullAccessPairing">{{ t(device.fullAccessRecorded ? 'remotePairingFullAccessRecorded' : 'remotePairingLegacyReadOnly') }}</p>
             <p v-else>{{ t(device.sharing === 'controlling' ? 'remotePairingControlActive' : device.sharing === 'active' ? 'remotePairingShareActive' : device.sharing === 'offered' ? 'remotePairingShareOffered' : device.sharing === 'unknown' ? 'remotePairingShareUnknown' : device.sharing === 'reconnecting' ? 'remotePairingShareReconnecting' : 'remotePairingNoScope') }}</p>
             <details><summary>{{ t('remotePairingDetails') }}</summary><dl>
               <dt>{{ t('remotePairingPhoneId') }}</dt><dd>{{ device.phoneId }}</dd>
@@ -541,15 +574,20 @@ function cancel() {
               <dt>{{ t('remotePairingBinding') }}</dt><dd><code>{{ device.endpointBinding }}</code></dd>
             </dl></details>
             <div class="actions">
-              <AppButton v-if="!setupExpired && verified?.startOrdinaryCatalogueRead && device.sharing === 'none' && !device.revocationPending"
+              <AppButton v-if="fullAccessPairing && !setupExpired && verified?.upgradeFullAccess && device.fullAccessRecorded === false && !device.revocationPending"
+                data-upgrade-full-access :disabled="busy" @click="upgradeFullAccess(device)">{{ t('remotePairingUpgradeFullAccess') }}</AppButton>
+              <AppButton v-if="!fullAccessPairing && !setupExpired && verified?.startOrdinaryCatalogueRead && device.sharing === 'none' && !device.revocationPending"
                 data-start-ordinary-catalogue variant="primary" :disabled="busy" @click="startOrdinaryCatalogueWith(device)">{{ t('remoteShareOrdinaryCatalogue') }}</AppButton>
+              <AppButton v-if="!fullAccessPairing && !setupExpired && verified?.startWorkspaceRead && !device.revocationPending"
+                data-share-projects :disabled="busy || projectSlotBusy" @click="shareProjectsWith(device)">{{ t('remoteShareProjectsOnce') }}</AppButton>
               <AppButton v-if="!setupExpired && showTerminalSharing && verified?.share && device.sharing === 'none' && !device.revocationPending" :disabled="busy || selectedShares.length === 0" @click="shareWith(device)">{{ t('remotePairingShareStart') }}</AppButton>
               <AppButton v-if="!setupExpired && showAdvancedSharing && verified?.shareCatalogue && device.sharing === 'none' && !device.revocationPending" :disabled="busy || !catalogueScope" @click="shareCatalogueWith(device)">{{ t('remoteCatalogueStart') }}</AppButton>
               <AppButton v-if="!setupExpired && showAdvancedSharing && verified?.shareCatalogue && device.sharing === 'none' && !device.revocationPending" :disabled="busy || !catalogueScope" @click="shareCatalogueWith(device, true)">{{ t('remoteCatalogueArchiveStart') }}</AppButton>
               <AppButton v-if="!setupExpired && showAdvancedSharing && verified?.startManagement && device.sharing === 'none' && !device.revocationPending" :disabled="busy" @click="startManagementWith(device)">{{ t('remoteManagementStart') }}</AppButton>
-              <AppButton v-if="verified?.stopSharing && device.sharing !== 'none'" :disabled="busy" @click="perform(handle => handle.stopSharing!(), true)">{{ t('remotePairingShareStop') }}</AppButton>
+              <AppButton v-if="!fullAccessPairing && verified?.stopSharing && device.sharing !== 'none'" :disabled="busy" @click="perform(handle => handle.stopSharing!(), true)">{{ t('remotePairingShareStop') }}</AppButton>
               <AppButton variant="danger" :disabled="busy" @click="perform(handle => handle.revoke(device))">{{ t('remotePairingRevoke') }}</AppButton>
             </div>
+            <p v-if="!fullAccessPairing && !setupExpired && verified?.startWorkspaceRead && !device.revocationPending && projectSlotBusy">{{ t('remoteShareProjectsBusy') }}</p>
           </li>
         </ul>
       </template>

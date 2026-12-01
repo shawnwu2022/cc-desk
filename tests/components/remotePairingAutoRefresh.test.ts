@@ -243,3 +243,79 @@ it('PairingRelayAddress_SurvivesNativeOwnerLossWithoutRestoringAuthorization', a
   expect(vi.mocked(nativeObserverSetup).mock.calls.map(([request]) => request.action)).toEqual(['available', 'resume'])
   expect(view.findAll('button').some(b => b.text() === en.remotePairingCreate)).toBe(false)
 })
+
+it.each(['available', 'busy', 'revoking'] as const)('Project sharing uses only the selected pairing: %s', async mode => {
+  const device = {
+    phoneId: 'fixture-phone', phoneRelayPublicKeySec1: 'relay-key', phoneEndpointSpki: 'endpoint-key',
+    endpointBinding: 'binding', tunnel: 'fixture-tunnel', sharing: 'none' as const,
+    revocationPending: mode === 'revoking',
+  }
+  const other = { ...device, tunnel: 'other-tunnel', sharing: 'active' as const, revocationPending: false }
+  const snapshot: PairingSnapshot = {
+    invite: null, pending: [], scopeChoices: [], devices: mode === 'busy' ? [device, other] : [device],
+  }
+  vi.mocked(nativeObserverSetup)
+    .mockResolvedValueOnce({ kind: 'available' })
+    .mockResolvedValueOnce({ kind: 'resumed', ticket: 'test-ticket', endpoint: 'wss://relay.test/relay', snapshot })
+    .mockResolvedValueOnce({ kind: 'snapshot', snapshot })
+  view = mount(RemoteConnectionsView, {
+    global: { plugins: [createI18n({ legacy: false, locale: 'en', messages: { en } })] },
+  })
+  await flushPromises()
+  const button = view.find('[data-share-projects]')
+  if (mode === 'revoking') {
+    expect(button.exists()).toBe(false)
+  } else {
+    expect(button.exists()).toBe(true)
+    expect(button.attributes('disabled') !== undefined).toBe(mode === 'busy')
+    await button.trigger('click')
+    await flushPromises()
+  }
+  if (mode === 'available') {
+    expect(nativeObserverSetup).toHaveBeenLastCalledWith({
+      action: 'startWorkspaceRead', ticket: 'test-ticket',
+      target: { tunnel: device.tunnel, phoneId: device.phoneId, phoneEndpointSpki: device.phoneEndpointSpki,
+        phoneRelayPublicKeySec1: device.phoneRelayPublicKeySec1, endpointBinding: device.endpointBinding },
+    })
+  } else {
+    expect(vi.mocked(nativeObserverSetup).mock.calls.map(([request]) => request.action)).toEqual(['available', 'resume'])
+  }
+})
+
+it('full-access desktop uses one exact approval or old-device upgrade and shows no granular controls', async () => {
+  const invite = { inviteId: 'invite-full-access', expiresUnixMs: Date.now() + 20000 }
+  const identity = { phoneId: 'new-phone', phoneRelayPublicKeySec1: 'new-relay-key', phoneEndpointSpki: 'new-endpoint-key', endpointBinding: 'new-binding' }
+  const pending = { ...identity, inviteId: invite.inviteId, requestId: 'request-full-access' }
+  const legacy = { ...identity, phoneId: 'old-phone', endpointBinding: 'old-binding', tunnel: 'old-tunnel', sharing: 'none' as const, fullAccessRecorded: false }
+  const full = { ...identity, tunnel: 'new-tunnel', sharing: 'none' as const, fullAccessRecorded: true }
+  const snapshot: PairingSnapshot = { invite, pending: [pending], devices: [legacy], scopeChoices: [], fullAccessPairing: true }
+  vi.mocked(nativeObserverSetup)
+    .mockResolvedValueOnce({ kind: 'available' })
+    .mockResolvedValueOnce({ kind: 'resumed', ticket: 'full-test-ticket', endpoint: 'wss://relay.test/relay', snapshot })
+    .mockResolvedValueOnce({ kind: 'snapshot', snapshot: { ...snapshot, invite: null, pending: [], devices: [legacy, full] } })
+    .mockResolvedValueOnce({ kind: 'snapshot', snapshot: { ...snapshot, invite: null, pending: [], devices: [{ ...legacy, fullAccessRecorded: true }, full] } })
+  view = mount(RemoteConnectionsView, {
+    global: { plugins: [createI18n({ legacy: false, locale: 'en', messages: { en } })] },
+  })
+  await flushPromises()
+  expect(view.find('[data-pair-and-share]').exists()).toBe(false)
+  expect(view.find('[data-toggle-advanced-sharing]').exists()).toBe(false)
+  expect(view.find('[data-toggle-terminal-sharing]').exists()).toBe(false)
+  expect(view.find('[data-start-ordinary-catalogue]').exists()).toBe(false)
+  expect(view.find('[data-share-projects]').exists()).toBe(false)
+  expect(view.findAll('[data-upgrade-full-access]')).toHaveLength(1)
+  await view.get('[data-approve-full-access]').trigger('click')
+  await flushPromises()
+  expect(nativeObserverSetup).toHaveBeenLastCalledWith({ action: 'approveFullAccess', ticket: 'full-test-ticket', target: pending })
+  expect(view.text()).toContain(en.remotePairingFullAccessRecorded)
+  await view.get('[data-upgrade-full-access]').trigger('click')
+  await flushPromises()
+  expect(nativeObserverSetup).toHaveBeenLastCalledWith({
+    action: 'upgradeFullAccess', ticket: 'full-test-ticket', target: {
+      tunnel: legacy.tunnel, phoneId: legacy.phoneId, phoneEndpointSpki: legacy.phoneEndpointSpki,
+      phoneRelayPublicKeySec1: legacy.phoneRelayPublicKeySec1, endpointBinding: legacy.endpointBinding,
+    },
+  })
+  expect(view.find('[data-upgrade-full-access]').exists()).toBe(false)
+  expect(view.findAll('button').filter(b => b.text() === en.remotePairingRevoke)).toHaveLength(2)
+})

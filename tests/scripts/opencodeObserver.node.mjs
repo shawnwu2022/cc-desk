@@ -322,3 +322,24 @@ test('Opencode_BoundsOutstandingLookup_016',()=>fixture(async sent=>{
   }
   assert.equal(sent.length,count,'late SDK metadata published after dispose')
 }))
+
+test('Opencode_RejectsMalformedPendingRequestIdsWithoutChangingStatus_022',()=>fixture(async sent=>{
+  const plugin=await CCDeskObserver({client,directory:'/fixture'},{directory:'/fixture'})
+  await emit(plugin,'session.created',{info:metadata('ses_main')})
+  await emit(plugin,'session.status',{sessionID:'ses_main',status:{type:'busy'}})
+  const count=sent.length
+  for(const id of ['', ' ', 'perm_\t', 'perm_\u007f']){
+    await emit(plugin,'permission.asked',{sessionID:'ses_main',id})
+    await emit(plugin,'permission.replied',{sessionID:'ses_main',requestID:id})
+    await emit(plugin,'question.asked',{sessionID:'ses_main',id})
+    await emit(plugin,'question.rejected',{sessionID:'ses_main',requestID:id})
+  }
+  assert.equal(sent.length,count,'malformed request IDs must not publish an attention state')
+  await emit(plugin,'permission.asked',{sessionID:'ses_main',id:'perm_valid'})
+  assert.equal(sent.at(-1).body.notification_type,'opencode_permission')
+  const waitingCount=sent.length
+  await emit(plugin,'permission.replied',{sessionID:'ses_main',requestID:''})
+  assert.equal(sent.length,waitingCount,'a malformed reply must not retire a pending request')
+  await emit(plugin,'permission.replied',{sessionID:'ses_main',requestID:'perm_valid'})
+  assert.equal(sent.at(-1).body.notification_type,'opencode_busy')
+}))

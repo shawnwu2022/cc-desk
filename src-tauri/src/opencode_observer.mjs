@@ -9,6 +9,7 @@ export const CCDeskObserver = async (input, options = {}) => {
   if (!/^[0-9]+$/.test(port ?? '') || Number(port) < 1 || Number(port) > 65535
     || !run || !/^[1-9][0-9]*$/.test(generation ?? '') || !/^[A-Za-z0-9_-]{32,128}$/.test(capability ?? '')) return {}
   const validID = id => typeof id === 'string' && /^ses_[A-Za-z0-9_]+$/.test(id) && id.length <= 256
+  const validRequestId = id => typeof id === 'string' && id.length > 0 && id.length <= 256 && !/[\s\u0000-\u001f\u007f]/.test(id)
   if (options.sessionID != null && !validID(options.sessionID)) return {}
   const normalize = value => { const text = String(value ?? '').replaceAll('\\', '/').replace(/\/+$/, ''); return /^[A-Za-z]:/.test(text) ? text.toLowerCase() : text }
   let selected = options.sessionID ?? null, busy = 'unknown', failed = false, halted = false, disposed = false, pending = 0, announced = false
@@ -102,12 +103,12 @@ export const CCDeskObserver = async (input, options = {}) => {
       await retirePending()
     } else if (event.type === 'permission.asked' || event.type === 'question.asked') {
       const key = `${event.type.startsWith('permission') ? 'p' : 'q'}:${p.id}`
-      if (typeof p.id !== 'string' || p.id.length > 256 || retired.has(key)) return
+      if (!validRequestId(p.id) || retired.has(key)) return
       const set = event.type.startsWith('permission') ? permissions : questions
       if (set.size >= 128 && !set.has(p.id)) { await invalidate(); return }
       set.add(p.id)
     } else if (['permission.replied', 'question.replied', 'question.rejected'].includes(event.type)) {
-      if (typeof p.requestID !== 'string' || p.requestID.length > 256) return
+      if (!validRequestId(p.requestID)) return
       const permission = event.type.startsWith('permission'), key = `${permission ? 'p' : 'q'}:${p.requestID}`
       if (!await retire(key)) return
       ;(permission ? permissions : questions).delete(p.requestID)
