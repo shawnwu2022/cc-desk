@@ -274,9 +274,8 @@ public final class MainActivity extends Activity {
             if (canUseDesktop(row) && backend.state(row) != DesktopBackend.State.REVOKED)
                 eligible.add(row);
         }
-        if (projectDesktop != null && eligible.stream().noneMatch(row ->
-            row.localId.equals(projectDesktop.localId) && row.hostId.equals(projectDesktop.hostId)
-            && row.relay.equals(projectDesktop.relay))) clearProjectPage();
+        if (projectDesktop != null && eligible.stream().noneMatch(row -> sameProjectDesktop(projectDesktop, row)))
+            clearProjectPage();
         if (eligible.isEmpty()) {
             home.body(content, "先配对一台电脑，再读取它授权共享的项目。", 15);
             home.action(content, "前往设备", false, () -> navigateHome(false));
@@ -336,6 +335,11 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private static boolean sameProjectDesktop(DesktopBackend.Desktop current, DesktopBackend.Desktop candidate) {
+        return current != null && current.localId.equals(candidate.localId) && current.hostId.equals(candidate.hostId)
+            && current.relay.equals(candidate.relay);
+    }
+
     private void chooseProjectDesktop(List<DesktopBackend.Desktop> rows,
             List<DesktopBackend.Desktop> eligible) {
         String[] names = new String[eligible.size()];
@@ -345,6 +349,7 @@ public final class MainActivity extends Activity {
                 DesktopBackend.Desktop target = eligible.get(index);
                 if (!showingProjects || !projectForegroundReady || !canUseDesktop(target)
                     || backend.state(target) == DesktopBackend.State.REVOKED) return;
+                if (sameProjectDesktop(projectDesktop, target)) return;
                 clearProjectPage();
                 projectDesktop = target;
                 render();

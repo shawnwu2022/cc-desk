@@ -100,3 +100,11 @@ it('AndroidSessionBrowser_HistoryStateLossReplacesLoadingWithoutPaintingStalePag
   expect(history.indexOf('刷新会话列表后重试')).toBeLessThan(history.indexOf('page.messages'))
   expect(history).toContain('next.setOnClickListener(v -> requestTranscriptPage(dialog, scroll, entries, desktop, row, offset));')
 })
+
+it('AndroidProjects_CurrentSourceDoesNotClearOrReloadItsList', () => {
+  const main = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
+  const choice = main.slice(main.indexOf('private static boolean sameProjectDesktop('), main.indexOf('private boolean useDarkPalette('))
+  expect(choice).toMatch(/current\.localId\.equals\(candidate\.localId\)[\s\S]*current\.hostId\.equals\(candidate\.hostId\)[\s\S]*current\.relay\.equals\(candidate\.relay\)/)
+  expect(choice).toMatch(/DesktopBackend\.State\.REVOKED\) return;\s+if \(sameProjectDesktop\(projectDesktop, target\)\) return;\s+clearProjectPage\(\);/)
+  expect(choice).toMatch(/projectDesktop = target;\s+render\(\);\s+if \(backend\.projectReadState\(target\) == NativeDesktopBackend\.ProjectReadState\.IDLE\)\s+backend\.loadProjects\(target, identities\);/)
+})
