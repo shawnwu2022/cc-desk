@@ -90,9 +90,12 @@ try {
   assert.notEqual(a, b)
   const endpoint = session => '/api/session/' + session + '/permission'
   const outstanding = []
-  function ask(session, resource) {
+  function ask(session, resource, messageID = 'msg_fixture_batch') {
     const pending = request(endpoint(session), {
-      method: 'POST', timeout: 10000, data: { action, resources: [resource], save: [resource] },
+      method: 'POST', timeout: 10000, data: {
+        action, resources: [resource], save: [resource],
+        source: { type: 'tool', messageID, id: 'fixture_' + randomUUID() },
+      },
     }).catch(() => null)
     outstanding.push(pending)
     return pending
@@ -135,14 +138,19 @@ try {
   ask(a, 'repeatable')
   const repeated = (await expectCount(a, 2)).find(row => row.resources?.includes('repeatable'))
   assert(repeated && repeated.id !== accepted.id, 'allow once must not authorize the next matching request')
+  ask(a, 'separate-message', 'msg_fixture_distinct')
+  const separate = (await expectCount(a, 3)).find(row => row.resources?.includes('separate-message'))
+  assert(separate && separate.source?.messageID === 'msg_fixture_distinct')
   assert.equal((await decide(a, other.id, 'reject')).status, 204)
-  await expectCount(a, 0) // v2 rejection cancels other pending requests for A.
+  assert.equal((await expectCount(a, 1))[0].id, separate.id, 'reject cancels same-message siblings only')
   assert.equal((await expectCount(b, 1))[0].id, pb[0].id)
+  assert.equal((await decide(a, separate.id, 'reject')).status, 204)
+  await expectCount(a, 0)
   assert.equal((await decide(b, pb[0].id, 'reject')).status, 204)
   await expectCount(b, 0)
   await Promise.all(outstanding)
   console.log(JSON.stringify({ version, exactSessionBinding: true, onceDoesNotPersist: true,
-    rejectCancelsSameSession: true, otherSessionUnaffected: true }))
+    rejectCancelsSameMessageBatch: true, unrelatedMessagesUnaffected: true, otherSessionUnaffected: true }))
 } finally {
   if (exit === processExit) server.kill()
   await Promise.race([closed, delay(1500)])
