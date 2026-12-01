@@ -4,6 +4,14 @@
 
 <!-- Generated from docs/release-notes.json by node scripts/release-notes.js docs. -->
 
+## [0.28.0-rc.16]
+
+Workbench refresh
+
+- Pull down from the top of the Android workbench to refresh the selected computers.
+- A temporary gap in the relay route no longer appears as an empty list or blocks refresh for a minute. Windows wakes its catalogue scan after a successful native launch.
+- Test channel only. Update Windows and Android together. Physical handset and production relay were not validated.
+
 ## [0.28.0-rc.15]
 
 Mobile workbench

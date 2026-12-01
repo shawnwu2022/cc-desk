@@ -8,6 +8,7 @@ import android.graphics.drawable.RippleDrawable;
 import android.view.Gravity;
 import android.view.WindowInsets;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -17,7 +18,8 @@ final class RemoteHomeView {
     private final Activity activity;
     final LinearLayout root;
     final LinearLayout body;
-    final ScrollView scroll;
+    final WorkbenchScrollView scroll;
+    private FrameLayout workbenchScrollContainer;
     private LinearLayout bottomNavigation;
     private boolean sessionScreen;
     private final int canvas, surface, ink, subdued, outline, accent, onAccent, activeFill, running;
@@ -54,7 +56,7 @@ final class RemoteHomeView {
             }
             return WindowInsets.CONSUMED;
         });
-        scroll = new ScrollView(activity);
+        scroll = new WorkbenchScrollView(activity);
         scroll.setFillViewport(true);
         body = column();
         body.setPadding(dp(20), dp(12), dp(20), dp(28));
@@ -69,7 +71,13 @@ final class RemoteHomeView {
         else body.setPadding(dp(12), 0, dp(12), dp(12));
         TextView title = title(header, "CC Desk", 23, true);
         title.setPadding(0, 0, 0, dp(5));
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        if (sessions) {
+            workbenchScrollContainer = new FrameLayout(activity);
+            workbenchScrollContainer.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+            root.addView(workbenchScrollContainer, new LinearLayout.LayoutParams(-1, 0, 1));
+        } else {
+            root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        }
         sessionScreen = sessions;
         bottomNavigation = column();
         bottomNavigation.setBackgroundColor(surface);
@@ -82,6 +90,25 @@ final class RemoteHomeView {
         tab(nav, "设备", MobileLineIcon.Mark.DEVICE, !sessions && !settings && !projects, devices);
         tab(nav, "设置", MobileLineIcon.Mark.SETTINGS, settings, openSettings);
         root.addView(bottomNavigation);
+    }
+
+    void enableWorkbenchPullRefresh(java.util.function.BooleanSupplier available, Runnable refresh) {
+        TextView hint = new TextView(activity);
+        hint.setTextSize(13);
+        hint.setTextColor(ink);
+        hint.setPadding(dp(14), dp(6), dp(14), dp(6));
+        hint.setBackground(ripple(activeFill, 16, 0));
+        hint.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        hint.setVisibility(android.view.View.GONE);
+        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        position.topMargin = dp(6);
+        workbenchScrollContainer.addView(hint, position);
+        scroll.setPullRefresh(available, state -> {
+            if (state != WorkbenchScrollView.PullHint.HIDDEN)
+                hint.setText(state == WorkbenchScrollView.PullHint.RELEASE ? "松手刷新" : "下拉刷新");
+            hint.setVisibility(state == WorkbenchScrollView.PullHint.HIDDEN
+                ? android.view.View.GONE : android.view.View.VISIBLE);
+        }, refresh);
     }
 
     private void tab(LinearLayout nav, String label, MobileLineIcon.Mark mark, boolean active, Runnable go) {

@@ -110,6 +110,19 @@ atomic write and ciphertext readback. No UI metadata grants native authority.
 Readback returns decrypted opaque bytes solely for native re-verification, never
 marks a profile active. Java requires the exact Rust pairing and observer ABI version, not library load alone. Pair approval requires native verification and durable receipt before publishing UI metadata. Saved desktop metadata can be displayed offline, but remains non-actionable until a native rescan re-verifies the matching sealed receipt and original hardware public keys. Before submitting an invite, Android records only its local enrollment ID, relay endpoint, and desktop commitment in no-backup storage. If a verified sealed receipt survives a crash before index publication, the next launch can rebuild its row locally; the hint alone never grants access and no invite secret or network request is replayed. Prior active observation is never reopened automatically.
 
+## Refreshing the workbench
+
+Pull down from the top of the Android workbench and release past the prompt to
+refresh the current computer scope. This uses the same authenticated ordinary
+session read as manual refresh; it does not open archived sessions or alter
+pairing. A missing relay route is pending, not an empty session list. The
+existing bounded catalogue retry applies while the app stays in the foreground.
+
+On Windows the desktop wakes its authorized background catalogue scan after a
+successful native launch or the end of a catalogue mutation. A launch refresh
+does not itself invalidate the current generation. Source checks, mutation
+fencing and the single blocking scan limit remain in place.
+
 ## Share catalog ABI 2
 
 The integrated app requires native ABI 2. Each verified paired desktop owns its

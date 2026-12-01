@@ -1299,6 +1299,18 @@ fn run(
             all_retired = provider.retire();
             return None;
         }
+        // 中转暂时没有入口，不代表桌面返回了空会话列表。
+        if matches!(&first, Some(Ok(PhoneShareResponse::SharesEmpty { .. }))) {
+            drop(relay);
+            let (keys, provider) = roles.into_parts();
+            drop(keys);
+            all_retired = provider.retire();
+            if !all_retired {
+                return None;
+            }
+            publish(&p, &stop, Phase::CataloguePreparing)?;
+            return Some(());
+        }
         let selection = rt.block_on(async {
             let origin = member.origin().as_str();
             let call = |cmd| {
@@ -1312,15 +1324,6 @@ fn run(
                     expires_unix_ms,
                     ..
                 } => (catalog_digest, catalog_envelope, expires_unix_ms),
-                PhoneShareResponse::SharesEmpty { .. } => {
-                    publish(
-                        &p,
-                        &stop,
-                        Phase::Offers(vec![], now()?.saturating_add(60_000)),
-                    )?;
-                    bounded(&mut stop, tokio::time::sleep(Duration::from_secs(60))).await?;
-                    return None;
-                }
                 _ => return None,
             };
             let catalog = verify_catalog(

@@ -8,7 +8,10 @@ use std::{
 const MAX_AGE: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
-pub(crate) struct Fence(Mutex<(u64, usize)>);
+pub(crate) struct Fence {
+    state: Mutex<(u64, usize)>,
+    refresh: tokio::sync::watch::Sender<()>,
+}
 
 pub(crate) fn production_fence() -> Arc<Fence> {
     static FENCE: std::sync::OnceLock<Arc<Fence>> = std::sync::OnceLock::new();
@@ -17,15 +20,19 @@ pub(crate) fn production_fence() -> Arc<Fence> {
 
 impl Fence {
     pub(crate) fn begin_mutation(self: &Arc<Self>) -> Mutation {
-        if let Ok(mut state) = self.0.lock() {
+        if let Ok(mut state) = self.state.lock() {
             state.0 = state.0.saturating_add(1);
             state.1 = state.1.saturating_add(1);
         }
         Mutation(self.clone())
     }
 
+    pub(crate) fn request_refresh(&self) {
+        self.refresh.send_replace(());
+    }
+
     fn generation(&self) -> Option<u64> {
-        let state = self.0.lock().ok()?;
+        let state = self.state.lock().ok()?;
         (state.1 == 0 && state.0 != u64::MAX).then_some(state.0)
     }
 }
@@ -34,8 +41,14 @@ pub(crate) struct Mutation(Arc<Fence>);
 
 impl Drop for Mutation {
     fn drop(&mut self) {
-        if let Ok(mut state) = self.0 .0.lock() {
+        let idle = if let Ok(mut state) = self.0.state.lock() {
             state.1 = state.1.saturating_sub(1);
+            state.1 == 0
+        } else {
+            false
+        };
+        if idle {
+            self.0.request_refresh();
         }
     }
 }
@@ -64,6 +77,10 @@ impl<T> Snapshot<T> {
 
     pub(crate) fn generation(&self) -> Option<u64> {
         self.fence.generation()
+    }
+
+    pub(crate) fn subscribe_refresh(&self) -> tokio::sync::watch::Receiver<()> {
+        self.fence.refresh.subscribe()
     }
 
     pub(crate) fn read_versioned(&self) -> Option<(Stamp, Arc<[T]>)> {
@@ -104,7 +121,7 @@ impl<T> Snapshot<T> {
         let rows = Arc::from(rows);
         // Acquire the fence first. A mutation starting after this publication
         // immediately makes its revision unreadable for every grant.
-        let Ok(fence) = self.fence.0.lock() else {
+        let Ok(fence) = self.fence.state.lock() else {
             return false;
         };
         if fence.1 != 0
@@ -149,6 +166,29 @@ mod tests {
         assert!(cache.read_versioned().is_none());
         assert!(cache.publish(scan, Vec::new()));
         assert!(cache.read().unwrap().is_empty());
+    }
+
+    #[test]
+    fn recompute_wakes_after_last_mutation_and_launch_refresh_does_not_revoke_snapshot() {
+        let fence = Arc::new(Fence::default());
+        let cache = Snapshot::<u32>::new(fence.clone());
+        let mut refresh = cache.subscribe_refresh();
+        assert!(cache.publish(cache.generation().unwrap(), vec![1]));
+        fence.request_refresh();
+        assert!(refresh.has_changed().unwrap());
+        refresh.borrow_and_update();
+        assert_eq!(&*cache.read().unwrap(), &[1]);
+
+        let first = fence.begin_mutation();
+        let last = fence.begin_mutation();
+        assert!(cache.read().is_none());
+        drop(first);
+        assert!(!refresh.has_changed().unwrap());
+        drop(last);
+        assert!(refresh.has_changed().unwrap());
+        assert!(cache.read().is_none());
+        assert!(cache.publish(cache.generation().unwrap(), vec![1, 2]));
+        assert_eq!(&*cache.read().unwrap(), &[1, 2]);
     }
 
     #[test]
