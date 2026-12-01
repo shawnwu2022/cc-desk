@@ -1137,10 +1137,13 @@ public final class MainActivity extends Activity {
         entries.removeAllViews();
         home.body(entries, "正在读取这条会话…", 14);
         backend.readHistory(desktop, identities, row, offset, page -> {
-            if (transcriptDialog != dialog || !dialog.isShowing() || !projectionForeground ||
-                !canUseDesktop(desktop) || backend.state(desktop) != DesktopBackend.State.CATALOGUE_READY) return;
+            if (transcriptDialog != dialog || !dialog.isShowing() || !projectionForeground) return;
             entries.removeAllViews();
             scroll.scrollTo(0, 0);
+            if (!canUseDesktop(desktop) || backend.state(desktop) != DesktopBackend.State.CATALOGUE_READY) {
+                home.body(entries, "暂无法读取。请关闭窗口，刷新会话列表后重试。", 14);
+                return;
+            }
             if (page == null) {
                 home.body(entries, "未能读取。检查电脑连接，或刷新列表后重试。", 14);
                 next.setEnabled(true);

@@ -89,3 +89,14 @@ it('AndroidSessionBrowser_DeviceAliasIsNormalizedOncePerFallbackRender', () => {
   expect(fallback).toContain('(!nameMatches && !SessionTitleFilter.matchesTitle(query, row.title))')
   expect(fallback).not.toContain('matchesTitle(query, session.text)')
 })
+
+it('AndroidSessionBrowser_HistoryStateLossReplacesLoadingWithoutPaintingStalePage', () => {
+  const main = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
+  const history = main.slice(main.indexOf('private void requestTranscriptPage('), main.indexOf('private boolean renderDesktop('))
+  expect(history).toMatch(/if \(transcriptDialog != dialog \|\| !dialog\.isShowing\(\) \|\| !projectionForeground\) return;\s+entries\.removeAllViews\(\);/)
+  const unavailable = history.match(/if \(!canUseDesktop\(desktop\) \|\| backend\.state\(desktop\) != DesktopBackend\.State\.CATALOGUE_READY\) \{([^}]+)\}/)?.[1]
+  expect(unavailable).toContain('刷新会话列表后重试')
+  expect(unavailable).toContain('return;')
+  expect(history.indexOf('刷新会话列表后重试')).toBeLessThan(history.indexOf('page.messages'))
+  expect(history).toContain('next.setOnClickListener(v -> requestTranscriptPage(dialog, scroll, entries, desktop, row, offset));')
+})
