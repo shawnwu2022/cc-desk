@@ -1558,8 +1558,20 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request != 401) return;
+        boolean cameraDenied = result == ScanActivity.RESULT_CAMERA_DENIED;
+        if (cameraDenied && (scanOwner == null || data == null
+            || !scanOwner.toString().equals(data.getStringExtra(ScanActivity.SCAN_OWNER)))) return;
         PairingInvite invite = ScanMailbox.take(scanOwner);
         scanOwner = null;
+        if (cameraDenied) {
+            if (invite != null) invite.close();
+            if (active && backend != null && !pairingPending && !isFinishing())
+                new AlertDialog.Builder(this).setTitle("无法使用相机")
+                    .setMessage("没有相机权限。你仍可手动输入配对码。")
+                    .setPositiveButton("输入配对码", (dialog, which) -> manualPairing())
+                    .setNegativeButton("取消", null).show();
+            return;
+        }
         if (invite == null) return;
         if (!active || backend == null || result != RESULT_OK) { invite.close(); return; }
         confirm(invite);
