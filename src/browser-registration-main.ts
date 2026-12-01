@@ -1,10 +1,13 @@
 import {createApp,defineComponent,h,ref,onBeforeUnmount} from 'vue'
 import {controlledBrowserRegistrationSource} from '../remote/ui-terminal/src/browserRegistrationSource'
 import './styles/global.css'
+import { applyBrowserSystemTheme } from './browser-theme'
 import './styles/browser-remote.css'
 
 const element=document.getElementById('browser-registration')
-if(element)createApp(defineComponent({setup(){
+if(element) {
+ applyBrowserSystemTheme()
+ createApp(defineComponent({setup(){
  const status=ref('Locked'),started=ref(false),busy=ref(false),prepared=ref(false),preparing=ref(false),controller=new AbortController(),source=controlledBrowserRegistrationSource()
  let owner:Awaited<ReturnType<typeof source.register>>
  source.signal.addEventListener('abort',()=>{prepared.value=false;status.value='Locked: preparation cancelled or expired. Reload to prepare a new identity.'})
@@ -47,3 +50,4 @@ if(element)createApp(defineComponent({setup(){
   ]),
  ])
 }})).mount(element)
+}
