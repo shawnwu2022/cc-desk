@@ -4,6 +4,15 @@
 
 <!-- Generated from docs/release-notes.json by node scripts/release-notes.js docs. -->
 
+## [0.28.0-rc.20]
+
+Workbench and desktop interaction fixes
+
+- Android keeps the scroll position stable when a refresh and a newer filter change overlap.
+- The desktop quick menu and advanced form agree on the next enabled tool. Menus keep focus on the destination after an action.
+- Composing text in a project or session rename no longer submits an unfinished name or dismisses the editor.
+- Test channel only. No physical handset, operating-system IME or production relay acceptance.
+
 ## [0.28.0-rc.19]
 
 Workbench and pairing improvements

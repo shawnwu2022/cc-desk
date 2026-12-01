@@ -1,6 +1,10 @@
 {
   "schemaVersion": 1,
   "releases": {
+    "0.28.0-rc.20": {
+      "en": "Workbench and desktop interaction fixes\n\n- Android keeps the scroll position stable when a refresh and a newer filter change overlap.\n- The desktop quick menu and advanced form agree on the next enabled tool. Menus keep focus on the destination after an action.\n- Composing text in a project or session rename no longer submits an unfinished name or dismisses the editor.\n- Test channel only. No physical handset, operating-system IME or production relay acceptance.",
+      "zh": "工作台与桌面交互修复\n\n- 安卓工作台刷新与筛选切换同时发生时，旧刷新不会把列表拉回原来的滚动位置。\n- 桌面快捷菜单和高级选项使用相同的备用工具；菜单操作不再夺回已交给目标控件的焦点。\n- 项目和会话改名时，输入法选词及取消选词不会提交半成品或关闭编辑器。\n- 仅测试渠道，未做实体手机、系统输入法或生产中转验收。"
+    },
     "0.28.0-rc.19": {
       "en": "Workbench and pairing improvements\n\n- Android avoids redrawing an unchanged shared session list and explains terminal draft limits before you send.\n- The browser terminal links to pairing and explains when to reload before retrying. Browser-native controls now use the active light or dark palette.\n- Test channel only. No physical handset, production relay or end-to-end speed claim.",
       "zh": "工作台和配对体验改进\n\n- 安卓共享会话列表没有变化时不再整页重绘，终端发送前会提示草稿格式和大小限制。\n- 浏览器终端新增配对入口，并提示何时刷新页面后再试。浏览器原生控件也会随当前亮暗外观切换。\n- 仅测试渠道。未进行真机或生产中转验收，不代表整条读取链路的耗时。"

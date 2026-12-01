@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.28.0-rc.20] - 2026-12-01
+
+### Fixed
+
+- Android Workbench ignores stale posted scroll restores after a newer filter change or lifecycle transition.
+- The quick session menu and advanced form use the same fallback when the configured tool is disabled.
+- Desktop menu actions preserve focus already moved to a destination.
+- Project and session rename leave input-method composition keys to the input method.
+
+### Validation scope
+
+- Hosted component tests and isolated Android fixtures are not acceptance on a physical handset, an operating-system input method, or the production relay.
+- Claude long history and OpenCode body support are not claimed in this release.
+
 ## [0.28.0-rc.19] - 2026-12-01
 
 ### Improved
