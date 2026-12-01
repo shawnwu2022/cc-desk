@@ -38,6 +38,10 @@ function open(request: LaunchConfigurationEditorRequest, opener: Element | null 
 function showMenu(id: string, event: MouseEvent) {
   if (!props.active || opening.value || editor.value) return
   const target = event.currentTarget as HTMLElement
+  if (event.type !== 'contextmenu') {
+    target.focus()
+    if (menuId.value === id) { menuId.value = null; return }
+  }
   menuOpener = event.type === 'contextmenu' ? target.querySelector('[data-launch-menu]') : target
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
   anchor.value = { left: `${Math.max(8, Math.min(event.type === 'contextmenu' ? event.clientX : rect.left, window.innerWidth - 212))}px`, top: `${Math.max(8, Math.min(event.type === 'contextmenu' ? event.clientY : rect.bottom, window.innerHeight - 180))}px` }
@@ -74,7 +78,7 @@ function action(value: string) {
         <CliAppIcon :cli="cli" /><span class="launch-name">{{ row.name }}</span>
         <span class="launch-default" v-if="defaults.defaultFor(cli)?.id === row.id">{{ t('launchConfigDefault') }}</span><span v-else />
         <AppButton data-launch-edit class="launch-edit" variant="ghost" size="compact" :disabled="opening" @click="open({ kind: 'edit', profileId: row.id })">{{ t('launchConfigEditAction') }}</AppButton>
-        <IconButton data-launch-menu :label="t('launchConfigActions')" :disabled="opening" @click="showMenu(row.id, $event)"><span aria-hidden="true">⋯</span></IconButton>
+        <IconButton data-launch-menu :label="t('launchConfigActions')" :disabled="opening" aria-haspopup="menu" :aria-expanded="menuId === row.id" @pointerdown="menuId === row.id && $event.stopPropagation()" @click="showMenu(row.id, $event)"><span aria-hidden="true">⋯</span></IconButton>
       </div>
       <InlineNotice v-if="!profiles.byCli[cli].length && profiles.status === 'loaded'" :message="t('launchConfigSafeFallback')" />
     </section>
