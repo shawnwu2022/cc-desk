@@ -40,6 +40,9 @@ public final class MainActivity extends Activity {
     private DesktopBackend.Desktop projectDesktop;
     private MobileAppearance appearance;
     private boolean projectionForeground;
+    private boolean projectForegroundReady;
+    private boolean initialProjectRead;
+    private long projectForegroundEpoch;
     private AlertDialog transcriptDialog;
     private DesktopBackend.Desktop transcriptDesktop;
     private final java.util.Set<UUID> initialSessionLoads = new java.util.HashSet<>();
@@ -226,14 +229,13 @@ public final class MainActivity extends Activity {
         showingProjects = true;
         showingSessions = false;
         showingSettings = false;
+        initialProjectRead = true;
         stopManagementViews();
         render();
-        if (projectDesktop != null && canUseDesktop(projectDesktop)
-            && backend.projectReadState(projectDesktop) == NativeDesktopBackend.ProjectReadState.IDLE)
-            backend.loadProjects(projectDesktop, identities);
     }
 
     private void clearProjectPage() {
+        initialProjectRead = false;
         DesktopBackend.Desktop previous = projectDesktop;
         projectDesktop = null;
         if (previous != null && backend != null) backend.clearProjects(previous);
@@ -243,6 +245,10 @@ public final class MainActivity extends Activity {
         home.title(content, "项目", 24, true);
         if (restoringDevices) {
             home.body(content, "正在验证已配对设备…", 15);
+            return;
+        }
+        if (backend != null && !projectForegroundReady) {
+            if (projectionForeground) home.status(content, "正在准备项目列表…", true);
             return;
         }
         List<DesktopBackend.Desktop> eligible = new java.util.ArrayList<>();
@@ -259,6 +265,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if (projectDesktop == null && eligible.size() == 1) projectDesktop = eligible.get(0);
+        else if (projectDesktop == null) initialProjectRead = false;
         LinearLayout toolbar = home.compactToolbar(content);
         DesktopBackend.Desktop target = projectDesktop;
         String device = target == null ? "选择电脑" : displayName(rows, target);
@@ -269,9 +276,17 @@ public final class MainActivity extends Activity {
             return;
         }
         NativeDesktopBackend.ProjectReadState state = backend.projectReadState(target);
+        if (initialProjectRead && state != NativeDesktopBackend.ProjectReadState.LOADING) {
+            initialProjectRead = false;
+            if (state == NativeDesktopBackend.ProjectReadState.IDLE) {
+                home.status(content, "正在读取项目…", true);
+                backend.loadProjects(target, identities);
+                return;
+            }
+        }
         if (state != NativeDesktopBackend.ProjectReadState.LOADING)
             home.compactAction(toolbar, state == NativeDesktopBackend.ProjectReadState.READY ? "刷新" : "读取", false, () -> {
-                if (showingProjects && projectionForeground && projectDesktop == target
+                if (showingProjects && projectForegroundReady && projectDesktop == target
                     && canUseDesktop(target)) backend.loadProjects(target, identities);
             });
         home.rule(content);
@@ -310,7 +325,7 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("项目来源")
             .setItems(names, (dialog, index) -> {
                 DesktopBackend.Desktop target = eligible.get(index);
-                if (!showingProjects || !projectionForeground || !canUseDesktop(target)
+                if (!showingProjects || !projectForegroundReady || !canUseDesktop(target)
                     || backend.state(target) == DesktopBackend.State.REVOKED) return;
                 clearProjectPage();
                 projectDesktop = target;
@@ -1387,7 +1402,18 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         projectionForeground = true;
-        if (backend != null) backend.projectForeground(true);
+        if (backend != null) {
+            long epoch = ++projectForegroundEpoch;
+            backend.afterProjectReset(() -> {
+                if (!active || !projectionForeground || epoch != projectForegroundEpoch) return;
+                backend.projectForeground(true);
+                projectForegroundReady = true;
+                if (showingProjects) {
+                    initialProjectRead = true;
+                    render();
+                }
+            });
+        }
         sessionRetryHandler.postDelayed(retryOrdinarySessions, ORDINARY_RETRY_MS);
         loadInitialOrdinarySessions();
         schedulePreparingCatalogueRetry();
@@ -1395,6 +1421,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStop() {
         projectionForeground = false;
+        projectForegroundReady = false;
+        projectForegroundEpoch++;
         closeTranscript();
         if (backend != null) backend.projectForeground(false);
         sessionRetryHandler.removeCallbacks(retryOrdinarySessions);

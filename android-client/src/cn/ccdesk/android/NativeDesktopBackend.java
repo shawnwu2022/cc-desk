@@ -271,6 +271,12 @@ final class NativeDesktopBackend implements DesktopBackend {
         });
     }
 
+    void afterProjectReset(Runnable ready) {
+        if (!closed.get()) executor.execute(() -> activity.runOnUiThread(() -> {
+            if (!closed.get() && !activity.isDestroyed()) ready.run();
+        }));
+    }
+
     boolean readingProjects(Desktop desktop) {
         Connection c = paired.get(desktop.localId);
         return c != null && c.readingProjects && verified(desktop);
