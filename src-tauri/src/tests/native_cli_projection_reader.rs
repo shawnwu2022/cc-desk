@@ -52,6 +52,140 @@ fn list(
     )?;
     Ok(serde_json::to_value(items).unwrap())
 }
+#[test]
+fn claude_selected_and_unrelated_oversized_transcripts_obstruct_body_not_inventory() {
+    let fixture = tempfile::tempdir().unwrap();
+    let store = fixture.path().join("store");
+    let cwd = fixture.path().join("approved");
+    project(&cwd);
+    let selected = "a2234567-89ab-4def-8123-456789abcdef";
+    let other = "b2234567-89ab-4def-8123-456789abcdef";
+    let path = |id| format!("projects/approved/{id}.jsonl");
+    let head = |id| {
+        format!(
+            "{}\n",
+            json!({"type":"user","sessionId":id,"cwd":cwd,
+                   "message":{"content":"synthetic selected dialogue"}})
+        )
+    };
+    let limit = Limits::default().file_bytes;
+    let padding_record = format!("{}\n", json!({"type":"system","padding":"x".repeat(4096)}));
+    let large = |id| head(id) + &padding_record.repeat(limit / padding_record.len() + 1);
+    let selected_history = || {
+        let rows = list(
+            &store,
+            CliKind::Claude,
+            Some(&cwd),
+            ResourceKind::History,
+            None,
+            None,
+        )
+        .unwrap();
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["nativeSessionId"] == selected)
+    };
+    let body = || {
+        list(
+            &store,
+            CliKind::Claude,
+            Some(&cwd),
+            ResourceKind::Messages,
+            None,
+            Some(selected),
+        )
+    };
+
+    let large_selected = large(selected);
+    assert!(large_selected.len() > limit);
+    put(&store, &path(selected), &large_selected);
+    assert!(
+        selected_history(),
+        "bounded metadata can list the selected large transcript"
+    );
+    assert_eq!(
+        body(),
+        Err("SOURCE_TOO_LARGE"),
+        "selected full body exceeds the file limit"
+    );
+
+    put(&store, &path(selected), &head(selected));
+    let one_small_body = body().unwrap();
+    assert_eq!(one_small_body.as_array().unwrap().len(), 1);
+    assert_eq!(one_small_body[0]["text"], "synthetic selected dialogue");
+
+    let large_other = large(other);
+    assert!(large_other.len() > limit);
+    put(&store, &path(other), &large_other);
+    assert!(
+        selected_history(),
+        "unrelated transcript does not remove the selected metadata"
+    );
+    assert_eq!(
+        body(),
+        Err("SOURCE_TOO_LARGE"),
+        "unrelated body still consumes the request budget"
+    );
+}
+
+#[test]
+fn claude_large_transcript_inventory_and_foreground_report_different_completeness() {
+    let fixture = tempfile::tempdir().unwrap();
+    let store = fixture.path().join("store");
+    let cwd = fixture.path().join("approved");
+    project(&cwd);
+    let id = "a2234567-89ab-4def-8123-456789abcdef";
+    let head = format!(
+        "{}\n",
+        json!({"type":"user","sessionId":id,"cwd":cwd,
+               "message":{"content":"synthetic known title"}})
+    );
+    let padding = format!("{}\n", json!({"type":"system","padding":"x".repeat(4096)}));
+    let limits = Limits::default();
+    let large = head + &padding.repeat(limits.file_bytes / padding.len() + 1);
+    assert!(large.len() > limits.file_bytes);
+    put(&store, &format!("projects/approved/{id}.jsonl"), &large);
+    let root = Root::open(&store).unwrap();
+    let project_root = Root::open(&cwd).unwrap();
+    let projects = [ProjectRef {
+        id: "fixture-project",
+        root: &project_root,
+        paths: std::slice::from_ref(&cwd),
+    }];
+    let catalog = Catalog {
+        cli: CliKind::Claude,
+        root: &root,
+        projects: &projects,
+        user_config: None,
+        check: &|| Ok(()),
+    };
+    let options = Options {
+        kind: ResourceKind::History,
+        query: None,
+        session_id: None,
+    };
+
+    // The periodic shared catalogue uses the inventory budget, while the exact
+    // foreground transcript's resolve step uses the ordinary history budget.
+    for inventory in [true, false] {
+        let mut budget = Budget::new(limits).for_catalogue_inventory(inventory);
+        let items = read(&catalog, &options, &mut budget).unwrap();
+        assert!(budget.history_read_failures().is_empty());
+        assert_eq!(budget.history_metadata_incomplete(), !inventory);
+        assert!(matches!(
+            items.as_slice(),
+            [ResourceItem::Session {
+                native_session_id,
+                project_id: Some(project),
+                metadata_incomplete,
+                ..
+            }] if native_session_id == id && project == "fixture-project"
+                && *metadata_incomplete == (!inventory).then_some(true)
+        ));
+    }
+}
+
 fn claude(root: &Path, title: &str, cwd: &Path) {
     put(
         root,
