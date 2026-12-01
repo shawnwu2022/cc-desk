@@ -9,7 +9,7 @@
 Project and history fixes
 
 - Android keeps project results and pending reads when you reselect the current computer. If a history request finishes after access or the session list changes, the dialog explains how to retry instead of staying on Loading.
-- Android Workbench and desktop Projects avoid repeated search and grouping work without changing matching or sort order.
+- Android Workbench and desktop Projects avoid repeated search and grouping work without changing matching or sort order. Desktop project resources share overlapping refreshes for the same source.
 - Test channel only. No physical handset or production relay acceptance.
 
 ## [0.28.0-rc.20]

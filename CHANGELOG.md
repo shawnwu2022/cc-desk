@@ -13,6 +13,7 @@
 
 - Android Workbench tests a device alias once per desktop fallback search render.
 - Desktop Projects normalizes each session path once per grouping pass and skips per-project search when the query is blank.
+- Overlapping desktop project-resource refreshes share the in-flight read for the same source and category.
 
 ### Validation scope
 
