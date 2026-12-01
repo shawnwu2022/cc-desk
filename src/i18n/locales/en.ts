@@ -298,6 +298,8 @@ export default {
   projectSortRecent: 'Recent activity',
   projectSortName: 'Name',
   projectShowHidden: 'Show hidden',
+  projectsAllHidden: 'All projects are hidden',
+  projectsAllHiddenHint: 'Show them in this list without changing their hidden status.',
   projectRecentActivity: 'Recent activity',
   projectActiveSessions: 'Active sessions: {count}',
   projectsEmptyHint: 'Add a folder to manage its Claude Code, Codex CLI, and opencode sessions. Hidden projects are available with Show hidden.',

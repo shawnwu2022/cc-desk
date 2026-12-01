@@ -264,9 +264,18 @@ describe('Unified project management page', () => {
     })
     const wrapper = render(); await flushPromises()
     expect(wrapper.findAll('[data-project-row]')).toHaveLength(0)
-    await wrapper.get('[data-show-hidden]').setValue(true)
+    const projects = wrapper.get('.projects-view')
+    const empty = projects.get('.ui-empty-state')
+    expect(empty.get('h3').text()).toBe('All projects are hidden')
+    expect(empty.get('button').text()).toBe(en.projectShowHidden)
+    await empty.get('button').trigger('click')
+    const filter = wrapper.get<HTMLInputElement>('input[data-show-hidden]').element
+    expect(filter.checked).toBe(true)
+    expect(document.activeElement).toBe(filter)
     expect(wrapper.findAll('[data-project-row]')).toHaveLength(1)
     expect(wrapper.get('.project-name').attributes('disabled')).toBeDefined()
+    await wrapper.get('[data-show-hidden]').setValue(false)
+    expect(wrapper.findAll('[data-project-row]')).toHaveLength(0)
   })
 
   // 固定和重命名通过统一状态写入，树和列表在同一响应之后更新。

@@ -298,6 +298,8 @@ export default {
   projectSortRecent: '最近活动',
   projectSortName: '名称',
   projectShowHidden: '显示隐藏项目',
+  projectsAllHidden: '所有项目均已隐藏',
+  projectsAllHiddenHint: '可以在此查看隐藏项目，不会取消隐藏。',
   projectRecentActivity: '最近活动',
   projectActiveSessions: '活动会话：{count}',
   projectsEmptyHint: '添加目录后，可在项目下管理 Claude Code、Codex CLI 和 opencode 会话。隐藏项目可通过“显示隐藏项目”找到。',
