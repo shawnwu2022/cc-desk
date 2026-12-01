@@ -1,6 +1,10 @@
 {
   "schemaVersion": 1,
   "releases": {
+    "0.28.0-rc.23": {
+      "en": "Search and desktop interaction fixes\n\n- Android Workbench ignores leading and trailing full-width or nonbreaking spaces in pasted searches. Matching inside words and titles is unchanged.\n- Desktop search and name inputs wait for the input method to commit text. Empty tooltips no longer interfere with Escape or refer to missing descriptions.\n- Projects explains when all entries are hidden and can show them without changing which projects are hidden.\n- Test channel only. No physical handset, OS input-method or production relay acceptance.",
+      "zh": "搜索与桌面交互修复\n\n- 安卓工作台粘贴搜索词时忽略首尾全角空格和不间断空格，保留词内的匹配规则。\n- 桌面搜索和改名等输入框选字后才提交文本；空提示不再干扰 Esc 或给读屏提供无效引用。\n- 项目页会说明所有项目已隐藏，并提供查看入口，不改变隐藏设置。\n- 测试包。未做手机真机、系统输入法和生产中转验收。"
+    },
     "0.28.0-rc.22": {
       "en": "Desktop workspace and settings fixes\n\n- Fix a shared-session refresh failure when the desktop has valid archived OpenCode sessions alongside Claude history. Pairing and archive settings are unchanged.\n- Startup warnings now check the launch configuration selected for the current project. A broken configuration elsewhere no longer triggers a warning in a project with a usable selection.\n- Clearing session search keeps the keyboard focus in the field. Historical version search accepts the full tag displayed in the list, including its v prefix.\n- Bursts of notifications no longer discard the one you are reading or using while another can be removed. The Chinese project-loading notice clarifies that some projects are still available.\n- Desktop startup availability checks classify the open tabs once instead of scanning the list for each tool.\n- Test channel only. No physical handset, production relay or native historical installation acceptance.",
       "zh": "桌面工作区和设置修复\n\n- 修复 OpenCode 归档记录与 Claude 历史共存时，刷新共享会话立即失败的问题。无需重新配对，也不会修改归档。\n- 开屏只提示当前项目实际使用的启动配置故障，其他废弃配置不会让配置正常的项目误报。\n- 清空会话搜索后，键盘焦点留在输入框。历史版本搜索可直接粘贴列表里带 v 前缀的版本号。\n- 多条通知一起出现时，会优先移除未操作的通知，保留正在查看或操作的提示。中文项目加载提示也明确说明其他项目仍可用。\n- 桌面启动可用性显示只遍历一次已开标签，不再按工具重复扫描。\n- 测试包。未做手机真机、生产中转或原生旧版安装验收。"

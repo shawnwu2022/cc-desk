@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [0.28.0-rc.23] - 2026-12-01
+
+### Fixed
+
+- Ignore leading and trailing Unicode spaces in Android Workbench search.
+- Keep input-method drafts local until the text is committed.
+- Keep empty tooltips out of keyboard and accessibility flows.
+- Explain when all desktop projects are hidden and offer one-click viewing without changing hidden status.
+
+### Validation scope
+
+- Android API/JVM and desktop component checks do not prove physical handset, OS input-method or production relay acceptance.
+
 ## [0.28.0-rc.22] - 2026-12-01
 
 ### Fixed
