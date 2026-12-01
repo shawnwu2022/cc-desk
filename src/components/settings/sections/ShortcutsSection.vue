@@ -10,6 +10,7 @@ import AppDialog from '@/components/ui/AppDialog.vue'
 import InlineNotice from '@/components/ui/InlineNotice.vue'
 const props = withDefaults(defineProps<{ active?: boolean }>(), { active: true })
 const { t } = useI18n(); const app = useAppStore()
+const section = ref<HTMLElement | null>(null)
 const query = ref(''), capturing = ref<AppShortcutAction | null>(null), resetAll = ref(false), busy = ref(false), error = ref<string | null>(null)
 const pending = ref<{ action: AppShortcutAction; binding: string; conflict: AppShortcutAction; baseline: string } | null>(null)
 let owner = 0
@@ -27,6 +28,10 @@ async function reload(force = false) {
 watch(() => app.shortcutBindingsError, value => { if (value === 'settingsSaveReloadFailed') ready.value = false })
 const rows = computed(() => APP_SHORTCUT_ACTIONS.map(action => ({ action, label: t(SHORTCUT_LABELS[action]), binding: formatShortcut(app.shortcutBindings[action], isMac) }))
   .filter(row => `${row.label} ${row.binding}`.toLowerCase().includes(query.value.trim().toLowerCase())))
+function clearSearch() {
+  query.value = ''
+  section.value?.querySelector<HTMLInputElement>('input[data-shortcut-search]')?.focus()
+}
 function close() { ++owner; capturing.value = null; pending.value = null; resetAll.value = false; busy.value = false; error.value = null }
 watch(() => props.active, active => { if (!active) { close(); reading.value = false } else void reload() }, { immediate: true, flush: 'sync' }); onBeforeUnmount(close)
 function begin(action: AppShortcutAction) { if (!props.active || blocked.value) return; close(); capturing.value = action }
@@ -63,17 +68,18 @@ function reset(action: AppShortcutAction) { if (blocked.value) return; close(); 
 function requestResetAll() { if (props.active && !blocked.value) { close(); resetAll.value = true } }
 </script>
 <template>
-  <section class="remaining-settings" data-settings-shortcuts>
+  <section ref="section" class="remaining-settings" data-settings-shortcuts>
     <h2>{{ t('keyboardShortcuts') }}</h2>
     <p class="settings-hint">{{ t('shortcutScopeHint') }}</p>
     <AppInput v-model="query" data-shortcut-search :label="t('shortcutSearch')" />
-    <div class="shortcut-list">
+    <div v-if="rows.length" class="shortcut-list">
       <div v-for="row in rows" :key="row.action" class="shortcut-row" :data-shortcut-row="row.action">
         <span class="shortcut-label">{{ row.label }}</span>
         <AppButton :data-shortcut-edit="row.action" :aria-label="t('shortcutEdit', { action: row.label })" :disabled="blocked" @click="begin(row.action)"><kbd>{{ row.binding }}</kbd></AppButton>
         <AppButton variant="ghost" size="compact" :data-shortcut-reset="row.action" :disabled="blocked" @click="reset(row.action)">{{ t('restoreDefault') }}</AppButton>
       </div>
     </div>
+    <InlineNotice v-else data-shortcut-no-results :message="t('shortcutNoMatches')" :action-label="t('clearSearch')" @action="clearSearch" />
     <InlineNotice v-if="error && !capturing && !resetAll" kind="warning" :message="t(error)" />
     <AppButton v-if="!ready" :disabled="reading" @click="reload(true)">{{ t('refresh') }}</AppButton>
     <AppButton data-shortcut-reset-all variant="secondary" :disabled="blocked" @click="requestResetAll">{{ t('shortcutResetAll') }}</AppButton>

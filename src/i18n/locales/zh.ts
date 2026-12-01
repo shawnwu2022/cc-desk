@@ -1039,6 +1039,7 @@ export default {
   shortcut_openProjects: '快速切换项目 / 会话',
   shortcutScopeHint: 'CC Desk 快捷键在终端中优先生效，设置时请避开 CLI 自身的编辑快捷键。',
   shortcutSearch: '搜索操作或快捷键',
+  shortcutNoMatches: '没有匹配的快捷键',
   shortcutEdit: '修改“{action}”快捷键',
   shortcutResetAll: '恢复全部默认快捷键',
   shortcutResetAllConfirm: '将所有 CC Desk 快捷键恢复为默认值？自定义绑定会被替换。',

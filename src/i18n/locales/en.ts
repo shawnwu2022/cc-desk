@@ -1039,6 +1039,7 @@ export default {
   shortcut_openProjects: 'Quick switch projects / sessions',
   shortcutScopeHint: 'CC Desk shortcuts take priority in terminals. Choose keys that do not conflict with your CLI’s own editing shortcuts.',
   shortcutSearch: 'Search actions or shortcuts',
+  shortcutNoMatches: 'No matching shortcuts',
   shortcutEdit: 'Change shortcut for {action}',
   shortcutResetAll: 'Restore all defaults',
   shortcutResetAllConfirm: 'Restore every CC Desk shortcut to its default? Your custom bindings will be replaced.',

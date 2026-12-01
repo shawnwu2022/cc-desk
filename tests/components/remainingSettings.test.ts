@@ -224,6 +224,24 @@ describe('Remaining settings sections', () => {
     expect(wrapper.text()).not.toMatch(/TOKEN|\/private|signed candidates only/)
   })
   // 操作和按键可搜索，冲突捕获只在明确Replace后一次保存两个绑定。
+  it('explains an empty shortcut search and restores keyboard focus after clearing it', async () => {
+    const wrapper = render(ShortcutsSection); await flushPromises()
+    const search = wrapper.get<HTMLInputElement>('input[data-shortcut-search]')
+    const total = wrapper.findAll('[data-shortcut-row]').length
+    expect(total).toBeGreaterThan(1)
+    await search.setValue('zqxv-does-not-match')
+    expect(wrapper.findAll('[data-shortcut-row]')).toHaveLength(0)
+    const notice = wrapper.get('[data-shortcut-no-results]')
+    expect(notice.attributes('role')).toBe('status')
+    expect(notice.text()).toContain('No matching shortcuts')
+    const clear = notice.get<HTMLButtonElement>('button')
+    clear.element.focus()
+    await clear.trigger('click')
+    expect(document.activeElement).toBe(search.element)
+    expect(search.element.value).toBe('')
+    expect(wrapper.findAll('[data-shortcut-row]')).toHaveLength(total)
+    expect(wrapper.find('[data-shortcut-no-results]').exists()).toBe(false)
+  })
   it('Settings_ShortcutCaptureConflict_001', async () => {
     const wrapper = render(ShortcutsSection); await flushPromises()
     await wrapper.get('[data-shortcut-edit="new-session"]').trigger('click')
