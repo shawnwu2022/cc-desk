@@ -4,6 +4,15 @@
 
 <!-- Generated from docs/release-notes.json by node scripts/release-notes.js docs. -->
 
+## [0.28.0-rc.25]
+
+Android remote session recovery
+
+- If history cannot be opened, refresh the current session list before choosing the session again.
+- When a session changed before Rename or Close was sent, the app now explains that the action was not sent.
+- A saved device can recheck its original local pairing receipt without pairing again.
+- Test channel only. Opening sessions, live status and reconnect are not yet verified on a physical handset.
+
 ## [0.28.0-rc.24]
 
 Desktop settings fixes

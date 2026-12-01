@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [0.28.0-rc.25] - 2026-12-02
+
+### Fixed
+
+- Offer a refresh of the current catalogue when a saved history reference no longer opens.
+- Explain when a stale rename or close request was not sent; never retarget or replay it.
+- Recheck a saved Android device against its original local receipt and existing hardware keys without pairing again.
+
+### Validation scope
+
+- Test candidate. Android API 35 compilation and focused source/JVM regression passed. Physical handset reconnect, session opening and live state synchronization remain unverified.
+
+
 ## [0.28.0-rc.24] - 2026-12-01
 
 ### Fixed

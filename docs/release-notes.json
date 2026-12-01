@@ -1,6 +1,10 @@
 {
   "schemaVersion": 1,
   "releases": {
+    "0.28.0-rc.25": {
+      "en": "Android remote session recovery\n\n- If history cannot be opened, refresh the current session list before choosing the session again.\n- When a session changed before Rename or Close was sent, the app now explains that the action was not sent.\n- A saved device can recheck its original local pairing receipt without pairing again.\n- Test channel only. Opening sessions, live status and reconnect are not yet verified on a physical handset.",
+      "zh": "安卓远程会话恢复\n\n- 历史打不开时，可刷新当前会话列表后重新选择。\n- 改名或关闭前如果会话已经变化，App 会提示操作未执行，不会自动重发。\n- 已保存的设备可以重新验证本机配对凭据，不用重新配对。\n- 测试版。打开会话、实时状态同步和重开后重连仍未做手机真机验收。"
+    },
     "0.28.0-rc.24": {
       "en": "Desktop settings fixes\n\n- Remote Connections now shows loading or an error instead of a blank or endlessly loading panel.\n- Copying a visible diagnostics preview no longer discards the report being refreshed.\n- Shortcut search explains when nothing matches and returns keyboard focus after clearing.\n- Test channel only. No native clipboard, physical handset or production relay acceptance.",
       "zh": "桌面设置修复\n\n- 打开远程连接设置时会显示加载进度，失败时会提示，不再出现空白或一直加载。\n- 复制当前操作诊断预览不会丢掉正在刷新的报告。\n- 搜不到快捷键时会提示，一键清除后焦点回到搜索框。\n- 测试包。未做原生剪贴板、手机真机或生产中转验收。"
