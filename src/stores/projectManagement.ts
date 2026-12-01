@@ -68,12 +68,16 @@ export const useProjectManagementStore = defineStore('project-management', () =>
   const groups = computed<UnifiedProjectGroup[]>(() => {
     const rows = new Map<string, UnifiedProjectGroup>()
     const pinned = new Set(state.pinnedProjects.map(normalizePath))
-    function add(path: string, name?: string, activity = 0) {
+    function add(path: string, name?: string): UnifiedProjectGroup {
       const key = normalizePath(path)
-      if (!rows.has(key)) rows.set(key, { projectKey: key, projectPath: path,
+      const existing = rows.get(key)
+      if (existing) return existing
+      const group: UnifiedProjectGroup = { projectKey: key, projectPath: path,
         name: state.displayNames.get(key) || state.displayNames.get(path) || name || projectBasename(path),
         sessions: [], pinned: pinned.has(key), hidden: app.isHidden(path), runningCount: 0,
-        needsUserCount: 0, lastActivityAt: activity })
+        needsUserCount: 0, lastActivityAt: 0 }
+      rows.set(key, group)
+      return group
     }
     for (const project of registry.projects) add(project.selectedPath)
     for (const project of app.cachedProjects) add(project.path, project.name)
@@ -81,8 +85,7 @@ export const useProjectManagementStore = defineStore('project-management', () =>
     for (const path of app.hiddenProjects) add(path)
     for (const path of state.archivedSessions.keys()) add(path)
     for (const row of catalog.sessions) {
-      add(row.projectPath)
-      const group = rows.get(normalizePath(row.projectPath))!
+      const group = add(row.projectPath)
       group.lastActivityAt = Math.max(group.lastActivityAt, row.lastActivityAt)
       // 行投影复用同一对象：catalog 每次发布都会重建行对象，这里若再展开新对象，
       // 任何单行状态变化都会让所有 SessionItem 的 prop 换身份、整表重渲染。
