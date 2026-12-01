@@ -112,7 +112,7 @@ public final class MainActivity extends Activity {
         if (backend != null) {
             try {
                 restoringDevices = true;
-                backend.restore(store.read(), identities, () -> {
+                backend.restore(ordinaryReadOrder(), identities, () -> {
                     restoringDevices = false;
                     if (active) render();
                 });

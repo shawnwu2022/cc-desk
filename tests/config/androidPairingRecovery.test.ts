@@ -46,3 +46,9 @@ it('rechecks only the selected saved device after initial local verification fai
   expect(worker).toMatch(/keys\.open\(desktop\.localId,[\s\S]*nativeReadPairedHostId[\s\S]*desktop\.hostId\.equals\(verified\)[\s\S]*paired\.putIfAbsent/)
   expect(worker).not.toMatch(/restoreInterrupted|recovery\.promote|nativeBeginPairing|loadShares|keys\.create/)
 })
+
+it('restores locally verified membership for the previously selected device first', () => {
+  const create = activity.slice(activity.indexOf('public void onCreate('), activity.indexOf('public void onConfigurationChanged('))
+  expect(create).toMatch(/selected = UUID\.fromString\(last\);[\s\S]*backend\.restore\(ordinaryReadOrder\(\), identities,/)
+  expect(backend).toMatch(/for \(Desktop desktop : candidates\) \{\s*if \(closed\.get\(\)\) return;\s*verifySavedDesktop\(desktop, keys\);/)
+})
