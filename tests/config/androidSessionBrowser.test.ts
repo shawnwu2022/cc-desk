@@ -167,3 +167,11 @@ it('keeps the currently displayed history page until a replacement succeeds', ()
   expect(history.slice(0, history.indexOf('backend.readHistory'))).not.toContain('entries.removeAllViews()')
   expect(history).toMatch(/if \(page == null\) \{\s*notice\.setText[\s\S]*?return;\s*\}\s*entries\.removeAllViews\(\);\s*scroll\.scrollTo\(0, 0\);/)
 })
+
+it('queues the selected desktop before prefetched peer catalogues', () => {
+  const ui = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
+  const gate = ui.slice(ui.indexOf('private void loadInitialOrdinarySessions()'), ui.indexOf('private void readOrdinaryAutomatically('))
+  expect(gate.match(/for \(DesktopBackend\.Desktop row : ordinaryReadOrder\(\)\)/g) ?? []).toHaveLength(3)
+  const order = ui.slice(ui.indexOf('private List<DesktopBackend.Desktop> ordinaryReadOrder()'), ui.indexOf('private void loadInitialOrdinarySessions()'))
+  expect(order).toMatch(/if \(selected == null\) return rows;[\s\S]*rows\.get\(i\)\.localId\.equals\(selected\)[\s\S]*ordered\.add\(0, ordered\.remove\(i\)\)/)
+})

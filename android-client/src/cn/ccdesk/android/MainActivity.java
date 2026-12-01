@@ -916,10 +916,23 @@ public final class MainActivity extends Activity {
             && SharedCatalogueProgress.mayStartAutomaticRead(desktop.localId, projectTarget);
     }
 
+    private List<DesktopBackend.Desktop> ordinaryReadOrder() throws IOException {
+        List<DesktopBackend.Desktop> rows = store.read();
+        if (selected == null) return rows;
+        for (int i = 1; i < rows.size(); i++) {
+            if (rows.get(i).localId.equals(selected)) {
+                List<DesktopBackend.Desktop> ordered = new java.util.ArrayList<>(rows);
+                ordered.add(0, ordered.remove(i));
+                return ordered;
+            }
+        }
+        return rows;
+    }
+
     private void loadInitialOrdinarySessions() {
         if (!active || !projectionForeground || backend == null || controlPanel != null) return;
         try {
-            for (DesktopBackend.Desktop row : store.read()) {
+            for (DesktopBackend.Desktop row : ordinaryReadOrder()) {
                 if (canUseDesktop(row) && canAutomaticallyReadCatalogue(row)
                         && backend.state(row) == DesktopBackend.State.DISCONNECTED
                         && initialSessionLoads.add(row.localId)) readOrdinaryAutomatically(row);
@@ -933,7 +946,7 @@ public final class MainActivity extends Activity {
         if (!active || !projectionForeground) return;
         if (backend != null && controlPanel == null) {
             try {
-                for (DesktopBackend.Desktop row : store.read()) {
+                for (DesktopBackend.Desktop row : ordinaryReadOrder()) {
                     if (!canUseDesktop(row) || !canAutomaticallyReadCatalogue(row)
                             || !initialSessionLoads.contains(row.localId)) continue;
                     DesktopBackend.State state = backend.state(row);
@@ -977,7 +990,7 @@ public final class MainActivity extends Activity {
     private void retryPreparingCataloguesWhileForeground() {
         if (!active || !projectionForeground || backend == null || controlPanel != null) return;
         try {
-            for (DesktopBackend.Desktop row : store.read()) {
+            for (DesktopBackend.Desktop row : ordinaryReadOrder()) {
                 if (!canUseDesktop(row) || !canAutomaticallyReadCatalogue(row)) continue;
                 int attempts = preparingRetries.getOrDefault(row.localId, 0);
                 if (!SharedCatalogueProgress.mayRetryAutomatically(
