@@ -13,6 +13,7 @@ import { useSessionStore } from '@/stores/session'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useProjectManagementStore } from '@/stores/projectManagement'
 import * as projectPaths from '@/utils/path'
+import * as projectNames from '@/utils/displayName'
 import { useProjectsStateStore } from '@/stores/projectsState'
 import en from '@/i18n/locales/en'
 import zh from '@/i18n/locales/zh'
@@ -191,6 +192,13 @@ describe('Unified project management page', () => {
     await wrapper.get('[data-project-sort]').setValue('name')
     expect(wrapper.findAll('[data-project-row]')[1].attributes('data-project-path')).toBe('C:/work/project-00')
     await wrapper.get('[data-project-search]').setValue('project-49')
+    expect(wrapper.findAll('[data-project-row]')).toHaveLength(1)
+    expect(wrapper.get('[data-project-row]').text()).toContain('Project 49')
+    const basename = vi.spyOn(projectNames, 'projectBasename')
+    await wrapper.get('[data-project-search]').setValue('   ')
+    expect(wrapper.findAll('[data-project-row]')).toHaveLength(50)
+    expect(basename).not.toHaveBeenCalled()
+    await wrapper.get('[data-project-search]').setValue('  PROJECT 49  ')
     expect(wrapper.findAll('[data-project-row]')).toHaveLength(1)
     expect(wrapper.get('[data-project-row]').text()).toContain('Project 49')
   })
