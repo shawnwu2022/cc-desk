@@ -1139,8 +1139,10 @@ public final class MainActivity extends Activity {
     private void requestTranscriptPage(AlertDialog dialog, ScrollView scroll, LinearLayout entries,
             DesktopBackend.Desktop desktop, NativeDesktopBackend.CatalogueRow row, int offset) {
         if (transcriptDialog != dialog || !projectionForeground || !canUseDesktop(desktop)) return;
+        boolean archived = backend.archiveCatalogue(desktop);
         Button previous = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
         Button next = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        previous.setText("上一页");
         previous.setEnabled(false);
         next.setEnabled(false);
         entries.removeAllViews();
@@ -1158,6 +1160,9 @@ public final class MainActivity extends Activity {
                 next.setEnabled(true);
                 next.setText("重试");
                 next.setOnClickListener(v -> requestTranscriptPage(dialog, scroll, entries, desktop, row, offset));
+                previous.setEnabled(true);
+                previous.setText("刷新列表");
+                previous.setOnClickListener(v -> refreshTranscriptCatalogue(dialog, desktop, archived));
                 return;
             }
             if (page.messages.isEmpty()) home.body(entries, "此页没有可显示的消息。", 14);
@@ -1171,6 +1176,14 @@ public final class MainActivity extends Activity {
             next.setOnClickListener(v -> requestTranscriptPage(dialog, scroll, entries, desktop, row,
                 offset + NativeDesktopBackend.HISTORY_PAGE_SIZE));
         });
+    }
+
+    private void refreshTranscriptCatalogue(AlertDialog dialog, DesktopBackend.Desktop desktop, boolean archived) {
+        if (transcriptDialog != dialog || !projectionForeground || !showingSessions
+                || !canUseDesktop(desktop)) return;
+        closeTranscript();
+        if (archived) loadArchived(desktop);
+        else refreshDesktop(desktop);
     }
 
     private boolean renderDesktop(LinearLayout target, DesktopBackend.Desktop desktop, String name,

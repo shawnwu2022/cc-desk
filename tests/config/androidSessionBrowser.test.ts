@@ -108,3 +108,12 @@ it('AndroidProjects_CurrentSourceDoesNotClearOrReloadItsList', () => {
   expect(choice).toMatch(/DesktopBackend\.State\.REVOKED\) return;\s+if \(sameProjectDesktop\(projectDesktop, target\)\) return;\s+clearProjectPage\(\);/)
   expect(choice).toMatch(/projectDesktop = target;\s+render\(\);\s+if \(backend\.projectReadState\(target\) == NativeDesktopBackend\.ProjectReadState\.IDLE\)\s+backend\.loadProjects\(target, identities\);/)
 })
+
+it('AndroidSessionBrowser_TranscriptFailureCanRefreshTheSameCatalogueAndReselect', () => {
+  const main = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
+  const history = main.slice(main.indexOf('private void requestTranscriptPage('), main.indexOf('private boolean renderDesktop('))
+  expect(history).toContain('boolean archived = backend.archiveCatalogue(desktop);')
+  expect(history).toMatch(/if \(page == null\) \{[\s\S]*?previous\.setEnabled\(true\);\s+previous\.setText\("刷新列表"\);\s+previous\.setOnClickListener\(v -> refreshTranscriptCatalogue\(dialog, desktop, archived\)\);/)
+  expect(history).toMatch(/if \(transcriptDialog != dialog \|\| !projectionForeground \|\| !showingSessions\s+\|\| !canUseDesktop\(desktop\)\) return;\s+closeTranscript\(\);\s+if \(archived\) loadArchived\(desktop\);\s+else refreshDesktop\(desktop\);/)
+  expect(history).toContain('previous.setText("上一页");')
+})
