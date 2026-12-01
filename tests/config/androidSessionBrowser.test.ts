@@ -175,3 +175,11 @@ it('queues the selected desktop before prefetched peer catalogues', () => {
   const order = ui.slice(ui.indexOf('private List<DesktopBackend.Desktop> ordinaryReadOrder()'), ui.indexOf('private void loadInitialOrdinarySessions()'))
   expect(order).toMatch(/if \(selected == null\) return rows;[\s\S]*rows\.get\(i\)\.localId\.equals\(selected\)[\s\S]*ordered\.add\(0, ordered\.remove\(i\)\)/)
 })
+
+it('reports an explicit project refresh blocked by an existing operation without clearing the cached list', () => {
+  const ui = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
+  const backend = readFileSync('android-client/src/cn/ccdesk/android/NativeDesktopBackend.java', 'utf8')
+  expect(ui).toContain('refreshVisibleProjects(target)')
+  const loader = backend.slice(backend.indexOf('void loadProjects('), backend.indexOf('private void startProjectRead('))
+  expect(loader).toMatch(/if \(c\.share != 0 \|\| c\.observer != 0\) \{[\s\S]*activity\.runOnUiThread\(busy\);\s*return;\s*\}\s*c\.projects = Collections\.emptyList\(\);/)
+})

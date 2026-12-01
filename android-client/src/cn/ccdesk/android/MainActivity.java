@@ -305,10 +305,8 @@ public final class MainActivity extends Activity {
             }
         }
         if (state != NativeDesktopBackend.ProjectReadState.LOADING)
-            home.compactAction(toolbar, state == NativeDesktopBackend.ProjectReadState.READY ? "刷新" : "读取", false, () -> {
-                if (showingProjects && projectForegroundReady && projectDesktop == target
-                    && canUseDesktop(target)) backend.loadProjects(target, identities);
-            });
+            home.compactAction(toolbar, state == NativeDesktopBackend.ProjectReadState.READY ? "刷新" : "读取",
+                false, () -> refreshVisibleProjects(target));
         home.rule(content);
         switch (state) {
             case IDLE:
@@ -336,6 +334,19 @@ public final class MainActivity extends Activity {
                     home.projectRow(content, project.alias, project.providers);
                 break;
         }
+    }
+
+    private void refreshVisibleProjects(DesktopBackend.Desktop target) {
+        if (!active || !showingProjects || !projectionForeground || !projectForegroundReady
+                || projectDesktop != target || !canUseDesktop(target)) return;
+        long epoch = projectForegroundEpoch;
+        backend.loadProjects(target, identities, () -> {
+            if (active && showingProjects && projectionForeground && projectForegroundReady
+                    && epoch == projectForegroundEpoch && projectDesktop == target && canUseDesktop(target)) {
+                android.widget.Toast.makeText(this, "这台电脑正在处理其他请求，项目未刷新。请稍后重试。",
+                    android.widget.Toast.LENGTH_SHORT).show();
+            }
+        });
     }
 
     private static boolean sameProjectDesktop(DesktopBackend.Desktop current, DesktopBackend.Desktop candidate) {

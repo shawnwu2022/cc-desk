@@ -330,6 +330,10 @@ final class NativeDesktopBackend implements DesktopBackend {
     }
 
     void loadProjects(Desktop desktop, IdentityProvider keys) {
+        loadProjects(desktop, keys, null);
+    }
+
+    void loadProjects(Desktop desktop, IdentityProvider keys, Runnable busy) {
         Connection c = paired.get(desktop.localId);
         if (!projectForeground || closed.get() || c == null || !verified(desktop)) return;
         executor.execute(() -> {
@@ -339,6 +343,7 @@ final class NativeDesktopBackend implements DesktopBackend {
                     c.projectReadState = ProjectReadState.BUSY;
                     changed();
                 }
+                if (busy != null) activity.runOnUiThread(busy);
                 return;
             }
             c.projects = Collections.emptyList();
