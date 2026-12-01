@@ -11,7 +11,7 @@ export default defineComponent({
     const focused = ref(false)
     const hovered = ref(false)
     const dismissed = ref(false)
-    const visible = computed(() => !dismissed.value && (focused.value || hovered.value))
+    const visible = computed(() => !!props.text.trim() && !dismissed.value && (focused.value || hovered.value))
     const tooltipId = `ui-tooltip-${++nextId}`
     const anchor = ref<HTMLElement | null>(null)
     const tooltip = ref<HTMLElement | null>(null)
@@ -59,7 +59,7 @@ export default defineComponent({
         }),
         // Fixed coordinates are viewport-relative only outside transformed ancestors.
         // The passive description has no focus owner; Escape stays on the trigger.
-        visible.value && props.text ? h(Teleport, { to: 'body' }, [
+        visible.value ? h(Teleport, { to: 'body' }, [
           h('span', { ref: tooltip, id: tooltipId, role: 'tooltip', class: 'ui-tooltip', style: position.value }, props.text),
         ]) : null,
       ])
