@@ -1,6 +1,10 @@
 {
   "schemaVersion": 1,
   "releases": {
+    "0.28.0-rc.15": {
+      "en": "Mobile workbench\n\n- Grant a paired Android device full CC Desk access in one explicit desktop confirmation. Existing read-only pairings require an explicit upgrade. You can still revoke access from the desktop.\n- Browse projects and session history, start sessions, reconnect to the original terminal, and manage eligible sessions. Supports light, dark and system appearance.\n- If a simplified conversation page is unavailable, return to the original terminal. Use that terminal for native CLI input and approvals; a separate mobile approval card is not included.\n- Test channel only. Update desktop and Android together. Initial physical-device enrollment and production-relay operation were not validated.",
+      "zh": "手机工作台\n\n- 电脑确认一次即可授予已配对安卓设备完整的 CC Desk 访问权限。已有只读设备必须明确升级；电脑可随时撤销。\n- 支持浏览项目和历史、新建、接回原会话终端，以及管理符合条件的会话。支持亮色、暗色和跟随系统。\n- 简洁视图暂不可用时返回原会话终端。输入和 CLI 原生审批仍走完整终端，本版不包含独立审批卡。\n- 仅测试渠道，请同时升级电脑和安卓端。没有做真机首次配对或生产中转联测。"
+    },
     "0.28.0-rc.14": {
       "en": "Remote session list hotfix\n\n- Fixed verified Codex sessions without an immediately readable title blocking the whole shared list. This covers compressed history and an unreadable optional title index.\n- Pairing and permissions are unchanged. Use matching desktop and Android test builds. Physical-phone and production-relay acceptance remain unverified.",
       "zh": "远程会话列表热修\n\n- 修复已确认身份的 Codex 会话因暂时读不到标题而阻塞整个共享列表的问题，包括压缩历史和可选标题索引无法读取的情况。\n- 配对和共享权限不变。请使用同版本桌面和 Android 测试包；尚未验证手机实机和生产中转。"

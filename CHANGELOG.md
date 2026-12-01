@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [0.28.0-rc.15] - 2026-12-01
+
+### Added
+
+- Grant an explicitly paired Android device full CC Desk access from one desktop confirmation. Existing read-only pairings require an explicit upgrade.
+- Browse the mobile workbench, read verified history, start eligible sessions, reconnect to the original terminal, and manage session lifecycle. Choose light, dark, or system appearance.
+
+### Fixed
+
+- An unavailable simplified conversation returns to the same authorized terminal; incoming acknowledgements from an earlier view cannot enable writes.
+
+### Validation scope
+
+- Native CLI approvals remain in the full terminal. No separate mobile approval card, physical-handset acceptance, or production-relay acceptance is claimed.
+
 ## [0.28.0-rc.14] - 2026-11-30
 
 ### Fixed
