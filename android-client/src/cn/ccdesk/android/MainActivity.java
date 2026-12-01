@@ -22,6 +22,7 @@ import java.util.UUID;
 public final class MainActivity extends Activity {
     private static final String HOME_SESSIONS = "home.sessions";
     private static final String HOME_SETTINGS = "home.settings";
+    private static final String HOME_SETTINGS_RETURN = "home.settingsReturn";
     private static final String HOME_PROJECTS = "home.projects";
     private static final String APPEARANCE = "appearance";
     private static final long ORDINARY_RETRY_MS = 5 * 60_000L;
@@ -33,6 +34,8 @@ public final class MainActivity extends Activity {
     private SessionBrowser sessionBrowser;
     private boolean showingSessions;
     private boolean showingSettings;
+    private enum SettingsReturn { DEVICES, SESSIONS, PROJECTS }
+    private SettingsReturn settingsReturn = SettingsReturn.SESSIONS;
     private boolean showingProjects;
     private DesktopBackend.Desktop projectDesktop;
     private MobileAppearance appearance;
@@ -80,6 +83,11 @@ public final class MainActivity extends Activity {
             : android.R.style.Theme_Material_Light_NoActionBar);
         super.onCreate(state);
         showingSettings = state != null && state.getBoolean(HOME_SETTINGS, false);
+        if (showingSettings) {
+            String saved = state.getString(HOME_SETTINGS_RETURN, SettingsReturn.SESSIONS.name());
+            if (SettingsReturn.DEVICES.name().equals(saved)) settingsReturn = SettingsReturn.DEVICES;
+            else if (SettingsReturn.PROJECTS.name().equals(saved)) settingsReturn = SettingsReturn.PROJECTS;
+        }
         showingProjects = !showingSettings && state != null && state.getBoolean(HOME_PROJECTS, false);
         showingSessions = !showingSettings && !showingProjects && (state == null || state.getBoolean(HOME_SESSIONS, true));
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -128,6 +136,7 @@ public final class MainActivity extends Activity {
         super.onSaveInstanceState(state);
         state.putBoolean(HOME_SESSIONS, showingSessions);
         state.putBoolean(HOME_SETTINGS, showingSettings);
+        if (showingSettings) state.putString(HOME_SETTINGS_RETURN, settingsReturn.name());
         state.putBoolean(HOME_PROJECTS, showingProjects);
     }
 
@@ -200,6 +209,8 @@ public final class MainActivity extends Activity {
 
     private void navigateSettings() {
         if (showingSettings) return;
+        settingsReturn = showingProjects ? SettingsReturn.PROJECTS
+            : showingSessions ? SettingsReturn.SESSIONS : SettingsReturn.DEVICES;
         showingSettings = true;
         showingSessions = false;
         showingProjects = false;
@@ -717,8 +728,9 @@ public final class MainActivity extends Activity {
             for (DesktopBackend.Desktop desktop : rows) {
                 coverage.add(SessionSearchCoverage.Device.LOADED);
                 String name = displayName(rows, desktop);
+                boolean nameMatches = SessionTitleFilter.matches(query, name, null);
                 for (NativeDesktopBackend.CatalogueRow row : backend.catalogueRows(desktop))
-                    if (filter.includes(row.lifecycle) && SessionTitleFilter.matches(query, name, row.title))
+                    if (filter.includes(row.lifecycle) && (nameMatches || SessionTitleFilter.matches(query, null, row.title)))
                         combined.add(new UnifiedCatalogueRow(desktop, row, name));
             }
             combined.sort((a, b) -> Long.compare(b.row.activityMs, a.row.activityMs));
@@ -934,8 +946,10 @@ public final class MainActivity extends Activity {
         });
         home.rule(target);
         int count = 0;
+        boolean nameMatches = SessionTitleFilter.matches(query, name, null);
         for (NativeDesktopBackend.CatalogueRow row : catalogue) {
-            if ((!archived && !filter.includes(row.lifecycle)) || !SessionTitleFilter.matches(query, name, row.title))
+            if ((!archived && !filter.includes(row.lifecycle))
+                    || !(nameMatches || SessionTitleFilter.matches(query, null, row.title)))
                 continue;
             renderCatalogueEntry(target, desktop, name, row, archived);
             count++;
@@ -1403,7 +1417,10 @@ public final class MainActivity extends Activity {
 
     @Override public void onBackPressed() {
         if (controlPanel != null) leaveControl(true);
-        else if (showingProjects) navigateHome(true);
+        else if (showingSettings) {
+            if (settingsReturn == SettingsReturn.PROJECTS) navigateProjects();
+            else navigateHome(settingsReturn == SettingsReturn.SESSIONS);
+        } else if (showingProjects) navigateHome(true);
         else if (showingSessions) navigateHome(false);
         else super.onBackPressed();
     }
