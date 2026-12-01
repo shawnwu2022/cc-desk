@@ -18,7 +18,10 @@ watch(() => props.active, active => {
   else history.deactivate(owner)
 }, { immediate: true, flush: 'sync' })
 onBeforeUnmount(() => history.deactivate(owner))
-const visibleRows = computed(() => history.rows.filter(row => row.version.includes(filter.value.trim())))
+const visibleRows = computed(() => {
+  const query = filter.value.trim().replace(/^v(?=[0-9])/i, '')
+  return query ? history.rows.filter(row => row.version.includes(query)) : history.rows
+})
 const disabled = computed(() => !props.active || history.busy || history.hasPreparation)
 const reasons: Record<HistoryBlockReason, string> = {
   PLATFORM_UNSUPPORTED: 'historyPlatformUnsupported', PLATFORM_ASSET_MISSING: 'historyPlatformMissing',

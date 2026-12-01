@@ -34,6 +34,26 @@ beforeEach(() => {
   })
 })
 
+describe('historical version search', () => {
+  it('matches copied visible tags without changing the loaded catalogue', async () => {
+    const w = render()
+    await w.get('[data-history-refresh]').trigger('click'); await flushPromises()
+    const tag = w.get('[data-history-row] strong').text()
+    const search = w.get('[data-history-filter]')
+    expect(tag).toBe('v0.17.7')
+    for (const query of [tag, '  V0.17.7  ', '17.7', '0.17']) {
+      await search.setValue(query)
+      expect(w.get('[data-history-row] strong').text()).toBe(tag)
+    }
+    await search.setValue('v0.17.99')
+    expect(w.find('[data-history-row]').exists()).toBe(false)
+    expect(w.text()).toContain(en.historyNoMatch)
+    await search.setValue('')
+    expect(w.get('[data-history-row] strong').text()).toBe(tag)
+    expect(io.invoke.mock.calls.map(([command]) => command)).toEqual(['list_history'])
+  })
+})
+
 describe('historical installation capability and source refusals', () => {
   it('HistorySwitch_ReadinessTracksBackendOwner_019', async () => {
     const w = await preparedPanel()
