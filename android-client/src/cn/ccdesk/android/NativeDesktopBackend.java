@@ -241,6 +241,11 @@ final class NativeDesktopBackend implements DesktopBackend {
             ? c.catalogue : Collections.emptyList();
     }
 
+    boolean ordinaryCatalogueReadFailed(Desktop desktop) {
+        Connection c = paired.get(desktop.localId);
+        return c != null && verified(desktop) && c.state == State.UNAVAILABLE && c.ordinaryCatalogueReadFailed;
+    }
+
     boolean archiveCatalogue(Desktop desktop) {
         Connection c = paired.get(desktop.localId);
         return c != null && verified(desktop) && c.state == State.CATALOGUE_READY && c.archiveCatalogue;
@@ -1384,6 +1389,8 @@ final class NativeDesktopBackend implements DesktopBackend {
     private void stopObserver(Connection c) { stopObserver(c, State.DISCONNECTED); }
 
     private void stopObserver(Connection c, State terminal) {
+        c.ordinaryCatalogueReadFailed = terminal == State.UNAVAILABLE && c.state == State.LOADING_SHARES
+            && !c.archiveCatalogue && !c.management && !c.launching;
         long observer = c.observer;
         long share = c.share;
         NativeKeystoreBridge facade = c.shareFacade;
@@ -1531,6 +1538,7 @@ final class NativeDesktopBackend implements DesktopBackend {
         volatile boolean management;
         volatile boolean launching;
         volatile boolean workbench;
+        volatile boolean ordinaryCatalogueReadFailed;
         volatile List<LaunchChoice> launchChoices = Collections.emptyList();
         volatile int managementOutcome;
         IdentityProvider refreshAfterManagement;

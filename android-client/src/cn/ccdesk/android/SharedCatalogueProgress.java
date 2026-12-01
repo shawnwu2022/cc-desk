@@ -17,6 +17,10 @@ enum SharedCatalogueProgress {
         return !candidate.equals(selectedProjectDesktop);
     }
 
+    static boolean mayRetryAutomatically(boolean preparing, boolean ordinaryFailure, int attempts) {
+        return attempts < FAST_RETRY_LIMIT && (preparing || ordinaryFailure);
+    }
+
     static SharedCatalogueProgress forRead(boolean preparing, int fastAttempts) {
         if (fastAttempts >= FAST_RETRY_LIMIT) return STILL_WAITING;
         return preparing || fastAttempts > 0 ? PREPARING : READING;

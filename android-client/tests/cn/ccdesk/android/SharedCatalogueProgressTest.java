@@ -19,6 +19,11 @@ public final class SharedCatalogueProgressTest {
             || !SharedCatalogueProgress.mayStartAutomaticRead(other, projects)
             || !SharedCatalogueProgress.mayStartAutomaticRead(projects, null))
             throw new AssertionError("Only the exact selected project computer pauses background session reads");
+        if (!SharedCatalogueProgress.mayRetryAutomatically(false, true, 0)
+            || !SharedCatalogueProgress.mayRetryAutomatically(true, false, limit - 1)
+            || SharedCatalogueProgress.mayRetryAutomatically(false, true, limit)
+            || SharedCatalogueProgress.mayRetryAutomatically(false, false, 0))
+            throw new AssertionError("Only an ordinary read failure or preparing state gets a bounded retry");
         System.out.println("Shared catalogue status: initial fetch, stable retries, exhaustion and reset passed");
     }
 

@@ -936,11 +936,13 @@ public final class MainActivity extends Activity {
             for (DesktopBackend.Desktop row : store.read()) {
                 if (!canUseDesktop(row)) continue;
                 DesktopBackend.State state = backend.state(row);
+                boolean failedOrdinary = backend.ordinaryCatalogueReadFailed(row);
                 // Preserve the budget across each asynchronous retry's loading transition.
                 if (state == DesktopBackend.State.LOADING_SHARES
-                        || state == DesktopBackend.State.CATALOGUE_PREPARING) inProgress.add(row.localId);
-                if (state == DesktopBackend.State.CATALOGUE_PREPARING && canAutomaticallyReadCatalogue(row)
-                        && preparingRetries.getOrDefault(row.localId, 0) < MAX_PREPARING_RETRIES) pending = true;
+                        || state == DesktopBackend.State.CATALOGUE_PREPARING || failedOrdinary) inProgress.add(row.localId);
+                if (canAutomaticallyReadCatalogue(row) && SharedCatalogueProgress.mayRetryAutomatically(
+                        state == DesktopBackend.State.CATALOGUE_PREPARING, failedOrdinary,
+                        preparingRetries.getOrDefault(row.localId, 0))) pending = true;
             }
             preparingRetries.keySet().retainAll(inProgress);
             if (pending && !sessionRetryHandler.hasCallbacks(retryPreparingCatalogues))
@@ -954,10 +956,11 @@ public final class MainActivity extends Activity {
         if (!active || !projectionForeground || backend == null || controlPanel != null) return;
         try {
             for (DesktopBackend.Desktop row : store.read()) {
-                if (!canUseDesktop(row) || !canAutomaticallyReadCatalogue(row)
-                        || backend.state(row) != DesktopBackend.State.CATALOGUE_PREPARING) continue;
+                if (!canUseDesktop(row) || !canAutomaticallyReadCatalogue(row)) continue;
                 int attempts = preparingRetries.getOrDefault(row.localId, 0);
-                if (attempts >= MAX_PREPARING_RETRIES) continue;
+                if (!SharedCatalogueProgress.mayRetryAutomatically(
+                        backend.state(row) == DesktopBackend.State.CATALOGUE_PREPARING,
+                        backend.ordinaryCatalogueReadFailed(row), attempts)) continue;
                 preparingRetries.put(row.localId, attempts + 1);
                 refreshDesktop(row);
             }
