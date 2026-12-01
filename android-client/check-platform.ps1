@@ -49,6 +49,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Terminal viewport JVM test compile failed' }
 & "$Jdk/bin/java.exe" -cp "$out/unit" cn.ccdesk.android.TerminalViewportStateTest
 if ($LASTEXITCODE -ne 0) { throw 'Terminal viewport JVM test failed' }
 
+& "$Jdk/bin/javac.exe" -encoding UTF-8 -d "$out/unit" "$root/src/cn/ccdesk/android/TerminalDraft.java" "$root/tests/cn/ccdesk/android/TerminalDraftTest.java"
+if ($LASTEXITCODE -ne 0) { throw 'Terminal draft JVM test compile failed' }
+& "$Jdk/bin/java.exe" -cp "$out/unit" cn.ccdesk.android.TerminalDraftTest
+if ($LASTEXITCODE -ne 0) { throw 'Terminal draft JVM test failed' }
+
 & "$Jdk/bin/javac.exe" -encoding UTF-8 -d "$out/unit" "$root/src/cn/ccdesk/android/SessionTitleFilter.java" "$root/tests/cn/ccdesk/android/SessionTitleFilterTest.java"
 if ($LASTEXITCODE -ne 0) { throw 'Session title filter JVM test compile failed' }
 & "$Jdk/bin/java.exe" -cp "$out/unit" cn.ccdesk.android.SessionTitleFilterTest

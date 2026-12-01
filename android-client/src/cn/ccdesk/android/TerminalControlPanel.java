@@ -42,6 +42,7 @@ final class TerminalControlPanel extends LinearLayout {
     private boolean dialogueAvailable;
     private final TextView output;
     private final TextView feedback;
+    private final TextView draftFeedback;
     private final EditText draft;
     private final Button send;
     private final Button jumpToLatest;
@@ -198,7 +199,7 @@ final class TerminalControlPanel extends LinearLayout {
         addView(statusBar, indexOfChild(surfaces));
 
         draft = new EditText(context);
-        draft.setHint("输入指令或回复…");
+        draft.setHint("单行输入，最多 2048 字节（UTF-8）");
         draft.setTextSize(13);
         draft.setMinHeight(dp(48));
         draft.setPadding(dp(10), dp(4), dp(10), dp(4));
@@ -207,12 +208,17 @@ final class TerminalControlPanel extends LinearLayout {
         draft.setSaveEnabled(false);
         draft.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         draft.setMaxLines(3);
-        draft.setFilters(new InputFilter[] {new InputFilter.LengthFilter(16384)});
+        draft.setFilters(new InputFilter[] {new InputFilter.LengthFilter(TerminalDraft.MAX_EDITOR_LENGTH)});
 
+        draftFeedback = new TextView(context);
+        draftFeedback.setTextSize(12);
+        draftFeedback.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        draftFeedback.setVisibility(GONE);
         send = new Button(context);
         draft.addTextChangedListener(new android.text.TextWatcher() {
             @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+                showDraftValidation(TerminalDraft.validate(text));
                 updateEnabled();
             }
             @Override public void afterTextChanged(android.text.Editable text) {}
@@ -221,16 +227,8 @@ final class TerminalControlPanel extends LinearLayout {
         send.setContentDescription("发送终端文字");
         send.setOnClickListener(unused -> {
             String captured = draft.getText().toString();
-            if (captured.isEmpty()) return;
-            if (captured.codePoints().anyMatch(c -> Character.isISOControl(c) || c == 0x2028 || c == 0x2029)) {
-                feedback.setText("只能发送单行文字；换行请使用回车键。");
-                return;
-            }
-            if (captured.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 2048) {
-                feedback.setText("这段文字太长，请缩短后发送。");
-                return;
-            }
-            request(true, (completion) -> actions.send(captured, completion));
+            showDraftValidation(TerminalDraft.dispatch(captured,
+                text -> request(true, completion -> actions.send(text, completion))));
         });
         LinearLayout inputActions = new LinearLayout(context);
         inputActions.setGravity(Gravity.CENTER_VERTICAL);
@@ -247,6 +245,7 @@ final class TerminalControlPanel extends LinearLayout {
         LayoutParams inputLayout = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         inputLayout.topMargin = dp(4);
         addView(inputActions, inputLayout);
+        addView(draftFeedback, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
         controls = new HorizontalScrollView(context);
         controls.setFillViewport(false);
@@ -323,6 +322,7 @@ final class TerminalControlPanel extends LinearLayout {
         if (dialogueOffset >= 0 && currentDialogue != null) renderDialogue(currentDialogue);
         output.setTextColor(ink);
         feedback.setTextColor(subdued);
+        draftFeedback.setTextColor(dark ? 0xffffb8a7 : 0xff8b2f20);
         draft.setTextColor(ink);
         draft.setHintTextColor(subdued);
         draft.setBackground(chip(surface, outline));
@@ -502,6 +502,25 @@ final class TerminalControlPanel extends LinearLayout {
             : (darkPalette ? 0xffaebed5 : 0xff4b607c));
     }
 
+    private void showDraftValidation(TerminalDraft.Validation validation) {
+        switch (validation) {
+            case SINGLE_LINE_REQUIRED:
+                setDraftFeedback("只能发送单行文字。草稿未修改；换行或制表请用终端按键。");
+                break;
+            case TOO_LONG:
+                setDraftFeedback("单行输入最多 2048 字节（UTF-8），草稿未修改。");
+                break;
+            default:
+                setDraftFeedback("");
+                break;
+        }
+    }
+
+    private void setDraftFeedback(String message) {
+        if (!message.contentEquals(draftFeedback.getText())) draftFeedback.setText(message);
+        draftFeedback.setVisibility(message.isEmpty() ? GONE : VISIBLE);
+    }
+
     private void pasteIntoDraft() {
         if (closed || pending || uncertain) return;
         android.content.ClipboardManager manager = getContext().getSystemService(android.content.ClipboardManager.class);
@@ -510,12 +529,17 @@ final class TerminalControlPanel extends LinearLayout {
         catch (SecurityException restricted) { return; }
         CharSequence content = data == null || data.getItemCount() == 0 ? null : data.getItemAt(0).getText();
         if (content == null || content.length() == 0) return;
-        if (content.length() > 2048 || content.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 2048) {
-            feedback.setText("剪贴板文字太长，请分段粘贴。");
+        if (!TerminalDraft.fitsSendBytes(content)) {
+            setDraftFeedback("剪贴板超过 2048 字节，未粘贴，草稿未修改。");
             return;
         }
         int start = Math.max(0, draft.getSelectionStart()), end = Math.max(0, draft.getSelectionEnd());
-        draft.getText().replace(Math.min(start, end), Math.max(start, end), content.toString());
+        int from = Math.min(start, end), to = Math.max(start, end);
+        if (!TerminalDraft.fitsEditorReplacement(draft.length(), to - from, content.length())) {
+            setDraftFeedback("粘贴后将超过草稿容量，未粘贴，草稿未修改。");
+            return;
+        }
+        draft.getText().replace(from, to, content.toString());
         draft.requestFocus();
     }
 
