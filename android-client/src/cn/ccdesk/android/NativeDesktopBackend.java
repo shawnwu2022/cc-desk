@@ -974,7 +974,7 @@ final class NativeDesktopBackend implements DesktopBackend {
                             for (ManagementItem row : rows)
                                 if (java.security.MessageDigest.isEqual(row.reference, expected)) exact.add(row);
                             if (exact.size() != 1) {
-                                c.managementOutcome = 2;
+                                c.managementOutcome = MobileManagementReceipt.SELECTION_CHANGED;
                                 stopObserver(c, State.DISCONNECTED);
                                 return;
                             }
@@ -992,7 +992,7 @@ final class NativeDesktopBackend implements DesktopBackend {
                         if (direct != null) {
                             if (rows.size() != 1 || rows.get(0).archived
                                 || !java.util.Objects.equals(expectedLifecycle, rows.get(0).lifecycle)) {
-                                c.managementOutcome = 2;
+                                c.managementOutcome = MobileManagementReceipt.SELECTION_CHANGED;
                                 stopObserver(c, State.DISCONNECTED);
                                 return;
                             }

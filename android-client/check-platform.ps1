@@ -91,6 +91,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Workbench filter JVM test failed' }
 & "$Jdk/bin/java.exe" -classpath "$out/unit" cn.ccdesk.android.MobileSessionActionsTest
 if ($LASTEXITCODE -ne 0) { throw 'Session actions JVM test failed' }
 
+& "$Jdk/bin/javac.exe" -encoding UTF-8 -d "$out/unit" "$root/src/cn/ccdesk/android/MobileManagementReceipt.java" "$root/tests/cn/ccdesk/android/MobileManagementReceiptTest.java"
+if ($LASTEXITCODE -ne 0) { throw 'Mobile management receipt JVM test compile failed' }
+& "$Jdk/bin/java.exe" -classpath "$out/unit" cn.ccdesk.android.MobileManagementReceiptTest
+if ($LASTEXITCODE -ne 0) { throw 'Mobile management receipt JVM test failed' }
+
 
 & "$Jdk/bin/javac.exe" -encoding UTF-8 -d "$out/unit" "$root/src/cn/ccdesk/android/SharedCatalogueProgress.java" "$root/tests/cn/ccdesk/android/SharedCatalogueProgressTest.java"
 if ($LASTEXITCODE -ne 0) { throw 'Shared catalogue status JVM test compile failed' }

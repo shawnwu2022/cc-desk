@@ -1269,9 +1269,8 @@ public final class MainActivity extends Activity {
                 break;
             case DISCONNECTED:
             case UNAVAILABLE:
-                int managementResult = backend.managementOutcome(desktop);
-                if (managementResult != 0) home.body(card, managementResult == 1 ? "操作已完成"
-                    : (managementResult == 2 ? "操作未获授权" : "结果尚未确认，请刷新核对，不会自动重试"), 15);
+                String receipt = MobileManagementReceipt.message(backend.managementOutcome(desktop));
+                if (receipt != null) home.body(card, receipt, 15);
                 home.action(card, "管理会话", false, () -> backend.loadManagement(desktop, identities));
                 home.action(card, "管理归档", false, () -> backend.loadArchivedManagement(desktop, identities));
                 home.body(card, "刷新以检查这台电脑可用的会话。", 15);
