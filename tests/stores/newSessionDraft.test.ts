@@ -108,6 +108,34 @@ describe('New session draft', () => {
     expect(draft.availabilityFor({ projectPath: '/other' }).codex).toBe('unavailable')
   })
 
+  it('scans tab evidence once and preserves latest matching revision and insertion ties', () => {
+    const profiles = useCliProfilesStore()
+    profiles.profiles = [config('cx'), config('cc', 'claude')]
+    const tabs = useNativeTabsStore()
+    const draft = useNewSessionDraftStore()
+    let visits = 0
+    const add = (index: number, cli: 'codex' | 'claude', profileId: string, revision: string, time: number, failed = false) => {
+      const created = tabs.create({ cli, projectId: 'p', projectPath: '/repo', profileId, profileRevision: revision, action: { kind: 'new' } })
+      const tab = tabs.tab(created.tabId)!
+      tab.status = failed ? 'failed' : 'running'
+      tab.errorCode = failed ? 'PROGRAM_UNAVAILABLE' : null
+      tab.lastActivityAt = time
+      Object.defineProperty(tab, 'cli', { get: () => { visits++; return cli } })
+      expect(tabs.tabs.size).toBe(index + 1)
+      return tab
+    }
+    for (let i = 0; i < 1020; i++) add(i, i % 2 ? 'claude' : 'codex', i % 2 ? 'cc' : 'cx', '1', i)
+    const failed = add(1020, 'codex', 'cx', '1', 2000, true)
+    add(1021, 'codex', 'cx', '2', 3000)
+    add(1022, 'codex', 'different', '1', 4000)
+    add(1023, 'codex', 'cx', '1', 2000)
+    visits = 0
+    expect(draft.availabilityFor(project)).toEqual({ claude: 'available', codex: 'available', opencode: 'unknown', antigravity: 'unknown' })
+    expect(visits).toBe(1024)
+    failed.lastActivityAt = 2001
+    expect(draft.availabilityFor(project).codex).toBe('unavailable')
+  })
+
   it('Draft_PreflightUnavailableIsScopedAndNeverLaunchSuccess_007', async () => {
     const profiles = useCliProfilesStore(); profiles.profiles = [config('cx'), config('cc', 'claude')]; profiles.status = 'loaded'
     io.availability.mockImplementation(async (id, revision) => ({ profileId: id, profileRevision: revision, cli: id === 'cx' ? 'codex' : 'claude', state: id === 'cx' ? 'unavailable' : 'available-unverified', hostStatus: 'available', certified: false, ...(id === 'cx' ? { issue: { code: 'PROGRAM_UNAVAILABLE', retryable: false } } : {}) }))
