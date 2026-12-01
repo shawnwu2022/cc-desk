@@ -78,7 +78,7 @@ function select(id: string) {
     <span v-if="project.pinned" class="project-pinned" :aria-label="t('pinned')" title="">⌖</span>
     <time class="project-activity" :title="t('projectRecentActivity')">{{ age }}</time>
     <span class="project-sessions" :aria-label="t('projectActiveSessions', { count: project.runningCount })">{{ project.runningCount }}</span>
-    <div class="project-menu-anchor">
+    <div class="project-menu-anchor" @pointerdown="menuOpen && $event.stopPropagation()">
       <IconButton data-project-overflow :label="t('more')" :disabled="busy" aria-haspopup="menu" :aria-expanded="menuOpen" @click="openMenu"><span aria-hidden="true">⋯</span></IconButton>
 
     </div>

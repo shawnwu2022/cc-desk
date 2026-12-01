@@ -222,6 +222,27 @@ describe('Unified project management page', () => {
     expect(useShellStore().pendingRequest).toMatchObject({ kind: 'new-session', project: { projectPath: 'C:/work/desk' } })
   })
 
+  it('closes the project menu when its pointer trigger is clicked twice and still switches rows', async () => {
+    useAppStore().cachedProjects = [{ path: 'C:/work/desk', name: 'Desk' }, { path: 'C:/work/other', name: 'Other' }]
+    const wrapper = render(); await flushPromises()
+    const [first, second] = wrapper.findAll('[data-project-overflow]')
+    async function pointerClick(trigger: typeof first) {
+      await trigger.trigger('pointerdown')
+      await trigger.trigger('click')
+      await flushPromises()
+    }
+    await pointerClick(first)
+    expect(first.attributes('aria-expanded')).toBe('true')
+    await pointerClick(first)
+    expect(first.attributes('aria-expanded')).toBe('false')
+    expect(document.querySelector('[role="menu"]')).toBeNull()
+    await pointerClick(first)
+    await pointerClick(second)
+    expect(first.attributes('aria-expanded')).toBe('false')
+    expect(second.attributes('aria-expanded')).toBe('true')
+    expect(document.querySelectorAll('[role="menu"]')).toHaveLength(1)
+  })
+
   // 行尾菜单脱离滚动列表，不被最后一行或长路径的裁剪边界遮住。
   it('Projects_MenuEscapesScrollClip_009', async () => {
     useAppStore().cachedProjects = [{ path: 'C:/work/desk', name: 'Desk' }]
