@@ -168,7 +168,8 @@ impl WorkspaceRepository {
             .as_ref()
             .try_into()
             .expect("SHA-256 digest size");
-        if let Some(known) = (*self.verified_revision.lock()).filter(|known| known.digest == digest) {
+        if let Some(known) = (*self.verified_revision.lock()).filter(|known| known.digest == digest)
+        {
             return Ok(known.revision);
         }
         let revision = decode_workspace(&bytes)?.revision;
