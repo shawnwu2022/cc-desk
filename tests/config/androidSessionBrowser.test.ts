@@ -117,3 +117,15 @@ it('AndroidSessionBrowser_TranscriptFailureCanRefreshTheSameCatalogueAndReselect
   expect(history).toMatch(/if \(transcriptDialog != dialog \|\| !projectionForeground \|\| !showingSessions\s+\|\| !canUseDesktop\(desktop\)\) return;\s+closeTranscript\(\);\s+if \(archived\) loadArchived\(desktop\);\s+else refreshDesktop\(desktop\);/)
   expect(history).toContain('previous.setText("上一页");')
 })
+
+it('AndroidSessionBrowser_StaleSelectionStopsBeforeDispatchAndExplainsReselection', () => {
+  const main = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
+  const menu = main.slice(main.indexOf('private void showCatalogueActions('), main.indexOf('private void openTranscript('))
+  expect(menu).toContain('if (!currentCatalogueActionTarget(desktop, row)) return;')
+  expect(menu).toMatch(/\(\) ->\s+dispatchCatalogueAction\(desktop, row, action, null\)/)
+  expect(menu).toMatch(/title ->\s+dispatchCatalogueAction\(desktop, row, action, title\)/)
+  expect(menu).toMatch(/if \(!currentCatalogueActionTarget\(desktop, row\)\) return;\s+backend\.executeCatalogueAction/)
+  expect(menu).toMatch(/if \(backend\.catalogueRows\(desktop\)\.contains\(row\)\) return true;\s+android\.widget\.Toast\.makeText/)
+  expect(menu).toContain('操作未执行，请刷新列表后重选。')
+  expect(menu.match(/backend\.executeCatalogueAction\(/g)).toHaveLength(1)
+})

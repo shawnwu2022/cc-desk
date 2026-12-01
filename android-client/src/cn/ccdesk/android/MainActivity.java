@@ -1080,24 +1080,37 @@ public final class MainActivity extends Activity {
             ? MobileSessionActions.forOpenCatalogue(row.manageable(), row.readable())
             : MobileSessionActions.forClosedCatalogue(row.manageable(), row.readable());
         home.sessionSheet(row.title, sessionLocation(name, row) + " · " + WorkbenchFilter.displayLabel(row.lifecycle), actions, action -> {
-                if (!showingSessions || !projectionForeground || !canUseDesktop(desktop) ||
-                    !backend.catalogueRows(desktop).contains(row)) return;
+                if (!currentCatalogueActionTarget(desktop, row)) return;
                 switch (action) {
                     case READ_HISTORY: openTranscript(desktop, row); break;
                     case RESUME_CLOSED:
                     case CONTINUE_WRITABLE:
                     case ARCHIVE:
-                        backend.executeCatalogueAction(desktop, identities, row, action, null); break;
+                        dispatchCatalogueAction(desktop, row, action, null); break;
                     case CLOSE:
                         confirmSessionClose(name, row.title, () ->
-                            backend.executeCatalogueAction(desktop, identities, row, action, null));
+                            dispatchCatalogueAction(desktop, row, action, null));
                         break;
                     case RENAME:
                         askSessionTitle(row.title, title ->
-                            backend.executeCatalogueAction(desktop, identities, row, action, title));
+                            dispatchCatalogueAction(desktop, row, action, title));
                         break;
                 }
             });
+    }
+
+    private boolean currentCatalogueActionTarget(DesktopBackend.Desktop desktop, NativeDesktopBackend.CatalogueRow row) {
+        if (!active || !showingSessions || !projectionForeground || !canUseDesktop(desktop)) return false;
+        if (backend.catalogueRows(desktop).contains(row)) return true;
+        android.widget.Toast.makeText(this, "会话已变化或列表正在刷新。操作未执行，请刷新列表后重选。",
+            android.widget.Toast.LENGTH_LONG).show();
+        return false;
+    }
+
+    private void dispatchCatalogueAction(DesktopBackend.Desktop desktop, NativeDesktopBackend.CatalogueRow row,
+            MobileSessionActions action, String title) {
+        if (!currentCatalogueActionTarget(desktop, row)) return;
+        backend.executeCatalogueAction(desktop, identities, row, action, title);
     }
 
     private void openTranscript(DesktopBackend.Desktop desktop, NativeDesktopBackend.CatalogueRow row) {
