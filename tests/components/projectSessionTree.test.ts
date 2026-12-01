@@ -516,6 +516,27 @@ describe('Unified project session tree', () => {
     expect(stop).not.toHaveBeenCalled(); expect(archive).not.toHaveBeenCalled()
   })
 
+  it('reads no archived flags while the drawer is closed before any deletion review', async () => {
+    let archiveReads = 0
+    const outside = Array.from({ length: 1024 }, (_, index) => {
+      const row = session({ id: 'outside-' + index, projectPath: '/work/other/' + index })
+      return { ...row, get archived() { archiveReads++; return true } }
+    })
+    const inProject = session({ id: 'target-archive', projectPath: '/work/game/', archived: true })
+    const wrapper = mount(ArchivedSessionsDrawer, { attachTo: document.body,
+      props: { open: false, sessions: [], project: { projectKey: '/work/game', projectPath: '/work/game' } },
+      global: { plugins: [i18n] } })
+    mounted.push(wrapper)
+    await wrapper.setProps({ sessions: outside })
+    await wrapper.setProps({ sessions: [...outside, inProject] })
+    expect(archiveReads).toBe(0)
+    await wrapper.setProps({ open: true })
+    expect(archiveReads).toBe(1024)
+    expect(wrapper.findAllComponents(SessionItem).map(row => row.props('session').id)).toEqual([inProject.id])
+    await wrapper.setProps({ open: false, sessions: [...outside] })
+    expect(archiveReads).toBe(1024)
+  })
+
   it('ArchivedRows_OpeningOrderIgnoresHistoryActivity_001', async () => {
     const rows = [session({ id: 'older-open', archived: true, lastOpenedAt: 10, lastActivityAt: 1000 }),
       session({ id: 'recent-open', archived: true, lastOpenedAt: 20, lastActivityAt: 1 })]

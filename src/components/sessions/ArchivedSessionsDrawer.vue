@@ -34,7 +34,10 @@ const opencodePanel = ref<InstanceType<typeof OpencodeArchivePanel> | null>(null
 const archived = computed(() => props.sessions.filter(session => session.archived
   && (!props.project || normalizePath(session.projectPath) === normalizePath(props.project.projectPath)))
   .sort(compareSessionOpenOrder))
-const deleteTarget = computed(() => archived.value.find(session => session.id === deleteTargetId.value) ?? null)
+const deleteTarget = computed(() => {
+  const id = deleteTargetId.value
+  return id ? archived.value.find(session => session.id === id) ?? null : null
+})
 const deleteEligibility = computed(() => new Map(archived.value.map(session => [session.id,
   nativeDeleteEligibility(session, session.nativeOrigin ? history.get(session.nativeOrigin) : undefined)])))
 function deleteLabel(session: UnifiedSession) {
