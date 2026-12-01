@@ -56,7 +56,11 @@ async function placeMenu() {
     left: `${Math.max(8, Math.min(anchor.value.x, window.innerWidth - width - 8))}px`,
     top: `${Math.max(8, Math.min(anchor.value.y, window.innerHeight - height - 8))}px` }
 }
-function closeOnScroll() { menuOpen.value = false }
+function closeOnScroll(event: Event) {
+  const menuElement = menuRef.value?.$el
+  if (menuElement instanceof HTMLElement && event.target instanceof Node && menuElement.contains(event.target)) return
+  menuOpen.value = false
+}
 watch(() => [menuOpen.value, anchor.value, menu.value], () => { void placeMenu() })
 watch(menuOpen, open => {
   if (open) { window.addEventListener('resize', placeMenu); window.addEventListener('scroll', closeOnScroll, true) }

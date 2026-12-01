@@ -378,6 +378,22 @@ describe('Unified project management page', () => {
     expect(document.querySelectorAll('[role="menu"]')).toHaveLength(1)
   })
 
+  it('keeps the project menu open while scrolling its own options, but closes on outside scroll', async () => {
+    useAppStore().cachedProjects = [{ path: 'C:/work/desk', name: 'Desk' }]
+    const wrapper = render(); await flushPromises()
+    const trigger = wrapper.get('[data-project-overflow]')
+    await trigger.trigger('click'); await flushPromises()
+    const menu = document.querySelector('[role="menu"]')!
+    menu.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+    expect(document.querySelector('[role="menu"]')).toBe(menu)
+    expect(trigger.attributes('aria-expanded')).toBe('true')
+    window.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+    expect(document.querySelector('[role="menu"]')).toBeNull()
+    expect(trigger.attributes('aria-expanded')).toBe('false')
+  })
+
   // 行尾菜单脱离滚动列表，不被最后一行或长路径的裁剪边界遮住。
   it('Projects_MenuEscapesScrollClip_009', async () => {
     useAppStore().cachedProjects = [{ path: 'C:/work/desk', name: 'Desk' }]
