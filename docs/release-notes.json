@@ -1,6 +1,10 @@
 {
   "schemaVersion": 1,
   "releases": {
+    "0.28.0-rc.18": {
+      "en": "Workbench and remote connection fixes\n\n- Android restores project reads on returning to the app, returns to the previous tab from Settings, and offers code entry when camera permission is denied.\n- Windows tracks verifiable Claude resumes started by explicit ID and allows a brief wait for a busy history reader.\n- Standalone browser pages follow system appearance, and terminal input waits for a fresh frame after reconnecting.\n- Test channel only. Use matching Windows and Android builds. Physical handset and production relay acceptance were not performed.",
+      "zh": "工作台与远程连接修复\n\n- 安卓回到前台会重新读取项目，退出设置回到原页面，拒绝相机权限后可改用配对码。\n- Windows 可识别通过明确 ID 恢复且通过校验的 Claude 运行状态；后台扫描占用时，历史读取可短暂等待。\n- 浏览器页面随系统切换亮暗，终端重连后先显示新画面再接受输入。\n- 仅测试渠道，请配套使用同版 Windows 和安卓客户端。未进行真机或生产中转验收。"
+    },
     "0.28.0-rc.17": {
       "en": "Faster shared sessions\n\n- Windows avoids decoding the same workspace settings repeatedly while checking access to the shared session list. It still verifies the current file on each check.\n- Android can display a verified ordinary session list without waiting for its next local polling tick. Pairing, permissions and the archive and management flows are unchanged.\n- Test channel only. Use matching Windows and Android builds. Phone end-to-end speed and the production relay were not validated.",
       "zh": "共享会话提速\n\n- Windows 校验共享会话访问权限时，不再反复解析未变的工作区配置；每次仍读取并检查当前文件。\n- 安卓收到已验证的普通会话列表后可立即更新，不必等到下一轮本地轮询。配对、权限、归档与管理流程不变。\n- 仅测试渠道，请同时使用同版 Windows 和安卓包。未验证手机端到端耗时或生产中转。"
