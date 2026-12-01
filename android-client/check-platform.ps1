@@ -102,6 +102,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Shared catalogue status JVM test compile faile
 & "$Jdk/bin/java.exe" -classpath "$out/unit" cn.ccdesk.android.SharedCatalogueProgressTest
 if ($LASTEXITCODE -ne 0) { throw 'Shared catalogue status JVM test failed' }
 
+& "$Jdk/bin/javac.exe" -encoding UTF-8 -d "$out/unit" "$root/src/cn/ccdesk/android/ForegroundCatalogueRefresh.java" "$root/tests/cn/ccdesk/android/ForegroundCatalogueRefreshTest.java"
+if ($LASTEXITCODE -ne 0) { throw 'Foreground catalogue JVM test compile failed' }
+& "$Jdk/bin/java.exe" -classpath "$out/unit" cn.ccdesk.android.ForegroundCatalogueRefreshTest
+if ($LASTEXITCODE -ne 0) { throw 'Foreground catalogue JVM test failed' }
+
 & "$Jdk/bin/javac.exe" -encoding UTF-8 -d "$out/unit" "$root/src/cn/ccdesk/android/PairingDispatch.java" "$root/tests/cn/ccdesk/android/PairingDispatchTest.java"
 if ($LASTEXITCODE -ne 0) { throw 'Pairing dispatch test compilation failed' }
 & "$Jdk/bin/java.exe" -cp "$out/unit" cn.ccdesk.android.PairingDispatchTest

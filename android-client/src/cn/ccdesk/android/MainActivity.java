@@ -40,6 +40,8 @@ public final class MainActivity extends Activity {
     private DesktopBackend.Desktop projectDesktop;
     private MobileAppearance appearance;
     private boolean projectionForeground;
+    private boolean returnedFromStop;
+    private volatile long catalogueForegroundEpoch;
     private boolean projectForegroundReady;
     private boolean initialProjectRead;
     private long projectForegroundEpoch;
@@ -1483,6 +1485,24 @@ public final class MainActivity extends Activity {
         render();
     }
 
+    private void refreshOrdinarySessionsOnReturn(boolean returned) {
+        if (!returned || !active || !projectionForeground || !showingSessions
+                || backend == null || controlPanel != null || transcriptDesktop != null) return;
+        long epoch = catalogueForegroundEpoch;
+        try {
+            for (DesktopBackend.Desktop row : store.read()) {
+                if (ForegroundCatalogueRefresh.shouldRefresh(returned, showingSessions, canUseDesktop(row),
+                        selected == null || selected.equals(row.localId),
+                        backend.state(row) == DesktopBackend.State.CATALOGUE_READY && !backend.archiveCatalogue(row),
+                        !backend.readingProjects(row))) {
+                    backend.reloadForegroundCatalogue(row, identities, () -> epoch == catalogueForegroundEpoch);
+                }
+            }
+        } catch (IOException ignored) {
+            // Do not infer connection authorizations from an unreadable device list.
+        }
+    }
+
     @Override protected void onStart() {
         super.onStart();
         projectionForeground = true;
@@ -1498,13 +1518,18 @@ public final class MainActivity extends Activity {
                 }
             });
         }
-        sessionRetryHandler.postDelayed(retryOrdinarySessions, ORDINARY_RETRY_MS);
+        boolean returned = returnedFromStop;
+        returnedFromStop = false;
         loadInitialOrdinarySessions();
+        refreshOrdinarySessionsOnReturn(returned);
+        sessionRetryHandler.postDelayed(retryOrdinarySessions, ORDINARY_RETRY_MS);
         schedulePreparingCatalogueRetry();
     }
 
     @Override protected void onStop() {
         projectionForeground = false;
+        returnedFromStop = true;
+        catalogueForegroundEpoch++;
         projectForegroundReady = false;
         projectForegroundEpoch++;
         closeTranscript();

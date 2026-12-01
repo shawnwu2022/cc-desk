@@ -469,6 +469,10 @@ final class NativeDesktopBackend implements DesktopBackend {
 
     void loadShares(Desktop desktop, IdentityProvider keys) { loadShares(desktop, keys, false); }
 
+    void reloadForegroundCatalogue(Desktop desktop, IdentityProvider keys, java.util.function.BooleanSupplier epoch) {
+        loadShares(desktop, keys, false, false, null, null, null, epoch);
+    }
+
     void loadManagement(Desktop desktop, IdentityProvider keys) { loadShares(desktop, keys, false, true, null); }
 
     void manageCatalogueRow(Desktop desktop, IdentityProvider keys, CatalogueRow row) {
@@ -503,10 +507,18 @@ final class NativeDesktopBackend implements DesktopBackend {
 
     private void loadShares(Desktop desktop, IdentityProvider keys, boolean archived, boolean management,
             CatalogueRow picked, MobileSessionActions direct, String title) {
+        loadShares(desktop, keys, archived, management, picked, direct, title, null);
+    }
+
+    private void loadShares(Desktop desktop, IdentityProvider keys, boolean archived, boolean management,
+            CatalogueRow picked, MobileSessionActions direct, String title, java.util.function.BooleanSupplier foreground) {
         Connection c = paired.get(desktop.localId);
         if (closed.get() || c == null || !verified(desktop)) return;
         executor.execute(() -> {
             if (closed.get() || c.share != 0 || c.observer != 0) return;
+            if (foreground != null && (!foreground.getAsBoolean() || paired.get(desktop.localId) != c
+                    || !verified(desktop) || c.state != State.CATALOGUE_READY
+                    || c.archiveCatalogue || c.readingProjects)) return;
             if (picked != null && (c.state != State.CATALOGUE_READY || !c.catalogue.contains(picked))) return;
             c.requestedManagementReference = picked == null ? null : picked.reference;
             c.controlContext = picked == null ? "" : controlContext(picked.project, picked.provider);
