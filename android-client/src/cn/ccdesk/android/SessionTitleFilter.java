@@ -7,7 +7,17 @@ final class SessionTitleFilter {
     private SessionTitleFilter() {}
 
     static String normalize(CharSequence value) {
-        return value == null ? "" : value.toString().trim().toLowerCase(Locale.ROOT);
+        if (value == null) return "";
+        int start = 0;
+        int end = value.length();
+        while (start < end && isPadding(value.charAt(start))) start++;
+        while (end > start && isPadding(value.charAt(end - 1))) end--;
+        if (start == end) return "";
+        return value.subSequence(start, end).toString().toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean isPadding(char ch) {
+        return ch <= 0x20 || Character.isSpaceChar(ch);
     }
 
     static boolean matches(String normalizedQuery, String alias, String visibleTitle) {
