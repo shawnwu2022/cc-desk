@@ -23,7 +23,10 @@ starting and polling a pairing, independently rechecking stored identity,
 explicitly starting the paired scope, and taking one bounded plain-text
 authenticated Observer snapshot. It clears the view on retirement. Native
 cancellation requests shutdown and hides pending data; it does not assert the
-original TLS/WSS/provider work already joined.
+original TLS/WSS/provider work already joined. For ordinary catalogue reads
+only, native code also wakes the Java executor after publishing a verified
+result or preparing state. This carries only the exact local share handle.
+Java still re-reads the native state and keeps the periodic poll as a fallback.
 
 Use a pinned Rust 1.100.0 plus the Android NDK toolchain:
 `cargo +1.100.0 check --target aarch64-linux-android --locked --offline`.

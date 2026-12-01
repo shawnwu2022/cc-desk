@@ -198,7 +198,12 @@ impl NativeRuntime {
         portfolio: &ManagementPortfolio,
     ) -> Result<(), SafeError> {
         self.binding()?.check_admitted(caller)?;
-        if self.service.repository().read()?.revision != portfolio.workspace_revision {
+        let repository = self.service.repository();
+        #[cfg(all(windows, feature = "remote-observer"))]
+        let revision = repository.read_verified_revision()?;
+        #[cfg(not(all(windows, feature = "remote-observer")))]
+        let revision = repository.read()?.revision;
+        if revision != portfolio.workspace_revision {
             return Err(error("REMOTE_MANAGEMENT_SCOPE_CHANGED"));
         }
         Ok(())

@@ -23,7 +23,10 @@ use cc_desk_remote_transport::{
         ShareSelectionKey, request_phone_shares,
     },
 };
-use jni::{JavaVM, objects::GlobalRef};
+use jni::{
+    JNIEnv, JavaVM,
+    objects::{GlobalRef, JValue},
+};
 use ring::rand::{SecureRandom, SystemRandom};
 use std::{
     net::ToSocketAddrs,
@@ -163,7 +166,7 @@ pub(crate) fn begin(vm: JavaVM, facade: GlobalRef, input: Inputs) -> Option<i64>
     let original = phase.clone();
     let worker = thread::Builder::new()
         .name("ccdesk-share".into())
-        .spawn(move || run(vm, facade, input, original, rx, chosen, selection))
+        .spawn(move || run(vm, facade, input, (id, original), rx, chosen, selection))
         .ok()?;
     r.0 = id;
     r.1.push(Task {
@@ -1034,17 +1037,33 @@ fn play_viewer(
     None
 }
 
+fn notify_catalogue(env: &mut JNIEnv<'_>, facade: &GlobalRef, owner: i64) {
+    // On failure the existing periodic poll still reads the same verified phase.
+    if env
+        .call_method(
+            facade.as_obj(),
+            "notifyCatalogueChanged",
+            "(J)V",
+            &[JValue::Long(owner)],
+        )
+        .is_err()
+    {
+        let _ = env.exception_clear();
+    }
+}
+
 fn run(
     vm: JavaVM,
     facade: GlobalRef,
     input: Inputs,
-    p: PhaseRef,
+    task: (i64, PhaseRef),
     mut stop: watch::Receiver<bool>,
     mut pick: watch::Receiver<Option<[u8; 16]>>,
     mut management_pick: watch::Receiver<
         Option<security::session_management_channel::ManagementRequest>,
     >,
 ) -> bool {
+    let (owner, p) = task;
     let mut all_retired = true;
     let result = (|| -> Option<()> {
         let mut env = vm.attach_current_thread().ok()?;
@@ -1182,7 +1201,13 @@ fn run(
                 }
                 Err(_) => return None,
             };
+            let notify = input.purpose == ReadPurpose::Shares
+                && input.mode == ListMode::Sessions
+                && matches!(phase, Phase::Workbench(_) | Phase::CataloguePreparing);
             publish(&p, &stop, phase)?;
+            if notify {
+                notify_catalogue(&mut env, &facade, owner);
+            }
             return Some(());
         }
         if matches!(
@@ -1289,6 +1314,9 @@ fn run(
                     Err(_) => return None,
                 };
                 publish(&p, &stop, phase)?;
+                if input.mode == ListMode::Sessions {
+                    notify_catalogue(&mut env, &facade, owner);
+                }
                 return Some(());
             }
         }
@@ -1309,6 +1337,7 @@ fn run(
                 return None;
             }
             publish(&p, &stop, Phase::CataloguePreparing)?;
+            notify_catalogue(&mut env, &facade, owner);
             return Some(());
         }
         let selection = rt.block_on(async {

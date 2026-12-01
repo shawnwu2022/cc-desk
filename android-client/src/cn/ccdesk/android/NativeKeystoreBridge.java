@@ -17,6 +17,7 @@ final class NativeKeystoreBridge {
     private final HardwareIdentity relay;
     private final HardwareIdentity approval;
     private final AndroidPairingReceiptStore receipts;
+    private volatile java.util.function.LongConsumer catalogueChanged;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final java.util.concurrent.ExecutorService worker =
         java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -37,6 +38,16 @@ final class NativeKeystoreBridge {
         this.relay = relay;
         this.approval = approval;
         this.receipts = new AndroidPairingReceiptStore(activity, localId);
+    }
+
+    void onCatalogueChanged(java.util.function.LongConsumer listener) {
+        catalogueChanged = listener;
+    }
+
+    // A wake-up only. The backend still reads and validates the native result.
+    void notifyCatalogueChanged(long owner) {
+        java.util.function.LongConsumer listener = catalogueChanged;
+        if (listener != null) listener.accept(owner);
     }
 
     byte[] signEndpointTls(byte[] input) throws GeneralSecurityException {
@@ -141,6 +152,7 @@ final class NativeKeystoreBridge {
     }
 
     void close() {
+        catalogueChanged = null;
         main.post(() -> {
             closed = true;
             worker.shutdown();

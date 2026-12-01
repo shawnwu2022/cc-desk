@@ -487,6 +487,11 @@ final class NativeDesktopBackend implements DesktopBackend {
                 c.shareFacade = new NativeKeystoreBridge(activity, desktop.localId, endpoint, relay, approval);
                 byte[] local = localId(desktop.localId);
                 String origin = desktop.relay.toString();
+                if (!archived && !management) c.shareFacade.onCatalogueChanged(owner -> {
+                    if (!closed.get()) executor.execute(() -> {
+                        if (paired.get(desktop.localId) == c) pollShares(c, owner, false);
+                    });
+                });
                 c.share = management
                     ? nativeLoadManagementList(c.shareFacade, local, origin, endpoint.spki(), relay.spki(), approval.spki(), archived)
                     : archived ? nativeLoadArchivedShares(c.shareFacade, local, origin, endpoint.spki(), relay.spki(), approval.spki())
@@ -900,6 +905,10 @@ final class NativeDesktopBackend implements DesktopBackend {
     }
 
     private void pollShares(Connection c, long owner) {
+        pollShares(c, owner, true);
+    }
+
+    private void pollShares(Connection c, long owner, boolean continuePolling) {
         if (closed.get() || owner == 0 || c.share != owner || c.observer != 0) return;
         try {
             switch (nativeShareState(owner)) {
@@ -1037,7 +1046,7 @@ final class NativeDesktopBackend implements DesktopBackend {
                     stopObserver(c, State.UNAVAILABLE);
                     return;
             }
-            schedule(() -> pollShares(c, owner));
+            if (continuePolling) schedule(() -> pollShares(c, owner));
         } catch (Exception | LinkageError e) { stopObserver(c, State.UNAVAILABLE); }
     }
 

@@ -1,6 +1,10 @@
 {
   "schemaVersion": 1,
   "releases": {
+    "0.28.0-rc.17": {
+      "en": "Faster shared sessions\n\n- Windows avoids decoding the same workspace settings repeatedly while checking access to the shared session list. It still verifies the current file on each check.\n- Android can display a verified ordinary session list without waiting for its next local polling tick. Pairing, permissions and the archive and management flows are unchanged.\n- Test channel only. Use matching Windows and Android builds. Phone end-to-end speed and the production relay were not validated.",
+      "zh": "共享会话提速\n\n- Windows 校验共享会话访问权限时，不再反复解析未变的工作区配置；每次仍读取并检查当前文件。\n- 安卓收到已验证的普通会话列表后可立即更新，不必等到下一轮本地轮询。配对、权限、归档与管理流程不变。\n- 仅测试渠道，请同时使用同版 Windows 和安卓包。未验证手机端到端耗时或生产中转。"
+    },
     "0.28.0-rc.16": {
       "en": "Workbench refresh\n\n- Pull down from the top of the Android workbench to refresh the selected computers.\n- A temporary gap in the relay route no longer appears as an empty list or blocks refresh for a minute. Windows wakes its catalogue scan after a successful native launch.\n- Test channel only. Update Windows and Android together. Physical handset and production relay were not validated.",
       "zh": "工作台刷新\n\n- 从安卓工作台顶部下拉，即可刷新当前电脑范围的会话。\n- 中转入口短暂缺失时，不再误报空列表或阻塞刷新一分钟。Windows 端成功启动原生会话后会唤醒列表预读。\n- 仅测试渠道，请同时升级 Windows 和安卓端。未进行真机或生产中转验证。"

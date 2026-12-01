@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.28.0-rc.17] - 2026-12-01
+
+### Improved
+
+- Verify repeated Windows remote portfolio revisions without decoding unchanged workspace JSON again. Every check still holds the existing lock, reads the current file, and fully validates any changed content.
+- Wake Android as soon as the verified ordinary catalogue is available or still preparing. The original polling and state checks remain as fallback.
+
+### Validation scope
+
+- Windows component benchmark uses a synthetic workspace and is not a phone latency measurement. No physical handset or production relay acceptance is claimed.
+
 ## [0.28.0-rc.16] - 2026-12-01
 
 ### Added

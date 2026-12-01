@@ -4,6 +4,14 @@
 
 <!-- Generated from docs/release-notes.json by node scripts/release-notes.js docs. -->
 
+## [0.28.0-rc.17]
+
+Faster shared sessions
+
+- Windows avoids decoding the same workspace settings repeatedly while checking access to the shared session list. It still verifies the current file on each check.
+- Android can display a verified ordinary session list without waiting for its next local polling tick. Pairing, permissions and the archive and management flows are unchanged.
+- Test channel only. Use matching Windows and Android builds. Phone end-to-end speed and the production relay were not validated.
+
 ## [0.28.0-rc.16]
 
 Workbench refresh

@@ -55,10 +55,19 @@ pub(crate) enum Patch {
     },
 }
 
+#[cfg(all(windows, feature = "remote-observer"))]
+#[derive(Debug, Clone, Copy)]
+struct VerifiedRevision {
+    digest: [u8; 32],
+    revision: WireU64,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct WorkspaceRepository {
     path: PathBuf,
     admission: AdmissionGate,
+    #[cfg(all(windows, feature = "remote-observer"))]
+    verified_revision: std::sync::Arc<parking_lot::Mutex<Option<VerifiedRevision>>>,
     #[cfg(test)]
     read_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -86,6 +95,8 @@ impl WorkspaceRepository {
         Ok(Self {
             path,
             admission,
+            #[cfg(all(windows, feature = "remote-observer"))]
+            verified_revision: Default::default(),
             #[cfg(test)]
             read_count: Default::default(),
         })
@@ -141,6 +152,30 @@ impl WorkspaceRepository {
         self.read_locked()
     }
 
+    /// Revalidate the current bytes under the same lock as a full workspace
+    /// read. Only a revision already obtained by fully validating identical
+    /// content can be reused; filesystem errors and changed bytes still fail closed.
+    #[cfg(all(windows, feature = "remote-observer"))]
+    pub(crate) fn read_verified_revision(&self) -> Result<WireU64, SafeError> {
+        let _lock = self.lock()?;
+        let Some(bytes) = self.read_bytes_locked()? else {
+            return Ok(WorkspaceDocument::default().revision);
+        };
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return Err(error("WORKSPACE_TOO_LARGE"));
+        }
+        let digest: [u8; 32] = ring::digest::digest(&ring::digest::SHA256, &bytes)
+            .as_ref()
+            .try_into()
+            .expect("SHA-256 digest size");
+        if let Some(known) = (*self.verified_revision.lock()).filter(|known| known.digest == digest) {
+            return Ok(known.revision);
+        }
+        let revision = decode_workspace(&bytes)?.revision;
+        *self.verified_revision.lock() = Some(VerifiedRevision { digest, revision });
+        Ok(revision)
+    }
+
     pub(crate) fn get_profile(&self, id: &str) -> Result<Profile, SafeError> {
         self.read()?
             .profiles
@@ -158,19 +193,24 @@ impl WorkspaceRepository {
         #[cfg(test)]
         self.read_count
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        match self.read_bytes_locked()? {
+            Some(bytes) => decode_workspace(&bytes),
+            None => Ok(WorkspaceDocument::default()),
+        }
+    }
+
+    fn read_bytes_locked(&self) -> Result<Option<Vec<u8>>, SafeError> {
         check_regular_or_missing(&self.path)?;
         let file = match File::open(&self.path) {
             Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(WorkspaceDocument::default())
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err(error("STORAGE_IO")),
         };
         let mut bytes = Vec::new();
         file.take(MAX_FILE_BYTES + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| error("STORAGE_IO"))?;
-        decode_workspace(&bytes)
+        Ok(Some(bytes))
     }
 
     /// A narrow, lock-held transaction; callers may mutate project records, never profile data.
