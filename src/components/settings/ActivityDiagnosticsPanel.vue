@@ -14,7 +14,8 @@ const enabled = computed(() => capture.value === 'on')
 const preview = ref('')
 const status = ref<'copied' | 'failed' | null>(null)
 let owner = 0
-function invalidate() { ++owner; preview.value = ''; status.value = null }
+let copyOwner = 0
+function invalidate() { ++owner; ++copyOwner; preview.value = ''; status.value = null }
 watch(() => props.active, current => { if (!current) invalidate() }, { flush: 'sync' })
 onBeforeUnmount(invalidate)
 
@@ -30,18 +31,22 @@ async function showPreview() {
   const current = ++owner
   status.value = null
   const report = await diagnosticsCaptureControl.readReport()
-  if (current === owner && props.active) preview.value = JSON.stringify(report, null, 2)
+  if (current === owner && props.active) {
+    ++copyOwner
+    status.value = null
+    preview.value = JSON.stringify(report, null, 2)
+  }
 }
 
 async function copyPreview() {
   if (!props.active || !preview.value) return
-  const current = ++owner
+  const current = ++copyOwner
   status.value = null
   try {
     await writeText(preview.value)
-    if (current === owner) status.value = 'copied'
+    if (current === copyOwner) status.value = 'copied'
   } catch {
-    if (current === owner) status.value = 'failed'
+    if (current === copyOwner) status.value = 'failed'
   }
 }
 </script>
