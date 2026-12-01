@@ -1069,8 +1069,12 @@ impl ProjectionService {
                 let source = retained.source();
                 let native = management_rename::native_identity(source, &row.native_id)?;
                 let original = self.launch.registry().resolve_original_management_run(
-                    caller, &source.profile_id, source.profile_revision,
-                    &source.source_root_key, root.key(), &native,
+                    caller,
+                    &source.profile_id,
+                    source.profile_revision,
+                    &source.source_root_key,
+                    root.key(),
+                    &native,
                 )?;
                 if &original.run != expected || original.phase != LaunchPhase::Running {
                     return Err(error("REMOTE_HISTORY_SELECTION_EXPIRED"));
@@ -1086,7 +1090,8 @@ impl ProjectionService {
             ))
         };
         use cc_desk_remote_security::workbench_history::{MAX_OFFSET, PAGE_SIZE};
-        if offset > MAX_OFFSET || offset % PAGE_SIZE != 0
+        if offset > MAX_OFFSET
+            || offset % PAGE_SIZE != 0
             || (expected_run.is_some() && retained.source().cli == CliKind::Opencode)
         {
             // Windows OpenCode history opens a private SQLite snapshot. Its

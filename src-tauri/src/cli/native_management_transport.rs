@@ -234,8 +234,11 @@ impl NativeRuntime {
                 .ok()
                 .flatten()
             },
-                        move |(retained, grant, physical), action, token, cancel, end| async move {
-                let locator = LiveCatalogueLocator { source: retained.key(), physical };
+            move |(retained, grant, physical), action, token, cancel, end| async move {
+                let locator = LiveCatalogueLocator {
+                    source: retained.key(),
+                    physical,
+                };
                 tokio::task::spawn_blocking(move || {
                     let _catalogue_mutation = catalogue_fence.begin_mutation();
                     let peer = admission.current_peer.clone();
@@ -290,7 +293,7 @@ impl NativeRuntime {
                                     check()?;
                                     reserve(
                                         original,
-                                                                                session_management_channel::control_offer_id(token),
+                                        session_management_channel::control_offer_id(token),
                                         locator,
                                     )?;
                                     controller_prepared.set(true);
@@ -356,8 +359,8 @@ impl NativeRuntime {
                                         fenced()?;
                                         if reserve(
                                             run,
-                                                                                    session_management_channel::control_offer_id(token),
-                                        locator,
+                                            session_management_channel::control_offer_id(token),
+                                            locator,
                                         )
                                         .is_ok()
                                         {

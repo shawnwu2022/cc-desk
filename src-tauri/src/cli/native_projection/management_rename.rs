@@ -679,7 +679,10 @@ fn supports_metadata_action(
     }
 }
 
-pub(super) fn native_identity(source: &SourceRef, id: &str) -> Result<CatalogueNativeId, SafeError> {
+pub(super) fn native_identity(
+    source: &SourceRef,
+    id: &str,
+) -> Result<CatalogueNativeId, SafeError> {
     match source.cli {
         CliKind::Codex => uuid::Uuid::parse_str(id)
             .map(CatalogueNativeId::Codex)

@@ -941,26 +941,50 @@ impl CatalogueOwner {
             let route = weak.upgrade()?;
             let locator = locator?;
             let _slot = CATALOGUE_SCAN_SLOT.try_acquire().ok()?;
-            let RouteSource::ReadAll(portfolio, _) = &route.retained else { return None };
+            let RouteSource::ReadAll(portfolio, _) = &route.retained else {
+                return None;
+            };
             let current = || {
-                if std::time::Instant::now() >= end || !run_current() || !route.device.full_access_recorded {
+                if std::time::Instant::now() >= end
+                    || !run_current()
+                    || !route.device.full_access_recorded
+                {
                     return Err(locked());
                 }
                 route.check_current()
             };
             current().ok()?;
-            let page = route.owner.runtime.read_workbench_history_page(
-                &route.owner.caller, portfolio, locator, route.next_inventory_epoch().ok()?,
-                offset, Some(&key), current,
-            ).ok()?;
+            let page = route
+                .owner
+                .runtime
+                .read_workbench_history_page(
+                    &route.owner.caller,
+                    portfolio,
+                    locator,
+                    route.next_inventory_epoch().ok()?,
+                    offset,
+                    Some(&key),
+                    current,
+                )
+                .ok()?;
             current().ok()?;
-            let lines = page.messages.into_iter().map(|mut message| {
-                let mut end = message.text.len().min(MAX_DIALOGUE_TEXT);
-                while !message.text.is_char_boundary(end) { end -= 1; }
-                let truncated = message.truncated || end < message.text.len();
-                message.text.truncate(end);
-                DialogueLine { assistant: message.assistant, text: message.text, truncated }
-            }).collect();
+            let lines = page
+                .messages
+                .into_iter()
+                .map(|mut message| {
+                    let mut end = message.text.len().min(MAX_DIALOGUE_TEXT);
+                    while !message.text.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    let truncated = message.truncated || end < message.text.len();
+                    message.text.truncate(end);
+                    DialogueLine {
+                        assistant: message.assistant,
+                        text: message.text,
+                        truncated,
+                    }
+                })
+                .collect();
             Some((lines, page.has_more))
         }))
     }
@@ -1796,7 +1820,10 @@ impl CatalogueOwner {
                         &launch_scope,
                         selected,
                         &check,
-                        &|run| check().is_ok() && launcher.reserve_terminal(run, reference, None).is_ok(),
+                        &|run| {
+                            check().is_ok()
+                                && launcher.reserve_terminal(run, reference, None).is_ok()
+                        },
                     )
                 })
                 .await

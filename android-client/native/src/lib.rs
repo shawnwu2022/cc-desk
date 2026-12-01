@@ -112,7 +112,9 @@ pub fn start_verified_observer(
     if !validate_profile(&profile) {
         return Err(StartError::UnapprovedProfile);
     }
-    start_attempt(move |runtime, owner, stop| runtime.block_on(observe(profile, owner, stop, false)))
+    start_attempt(move |runtime, owner, stop| {
+        runtime.block_on(observe(profile, owner, stop, false))
+    })
 }
 
 #[cfg(target_os = "android")]

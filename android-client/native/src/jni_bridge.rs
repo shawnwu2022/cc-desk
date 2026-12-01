@@ -692,29 +692,51 @@ pub extern "system" fn Java_cn_ccdesk_android_NativeDesktopBackend_nativeTakeCon
 }
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_cn_ccdesk_android_NativeDesktopBackend_nativeDialogueEligible(
-    _env: JNIEnv<'_>, _class: JClass<'_>, token: jlong,
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    token: jlong,
 ) -> jni::sys::jboolean {
-    u8::from(catch_unwind(|| crate::viewer_role(token) == 2 &&
-        crate::control_owner(token).is_some_and(|c| c.dialogue_eligible())).unwrap_or(false))
+    u8::from(
+        catch_unwind(|| {
+            crate::viewer_role(token) == 2
+                && crate::control_owner(token).is_some_and(|c| c.dialogue_eligible())
+        })
+        .unwrap_or(false),
+    )
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_cn_ccdesk_android_NativeDesktopBackend_nativeSetDialoguePage(
-    _env: JNIEnv<'_>, _class: JClass<'_>, token: jlong, offset: jint,
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    token: jlong,
+    offset: jint,
 ) -> jni::sys::jboolean {
-    u8::from(catch_unwind(|| crate::viewer_role(token) == 2 &&
-        crate::control_owner(token).is_some_and(|c| c.set_dialogue(offset))).unwrap_or(false))
+    u8::from(
+        catch_unwind(|| {
+            crate::viewer_role(token) == 2
+                && crate::control_owner(token).is_some_and(|c| c.set_dialogue(offset))
+        })
+        .unwrap_or(false),
+    )
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_cn_ccdesk_android_NativeDesktopBackend_nativeTakeDialoguePage(
-    env: JNIEnv<'_>, _class: JClass<'_>, token: jlong,
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    token: jlong,
 ) -> jni::sys::jstring {
     catch_unwind(AssertUnwindSafe(|| {
-        if crate::viewer_role(token) != 2 { return None; }
+        if crate::viewer_role(token) != 2 {
+            return None;
+        }
         let page = crate::control_owner(token)?.take_dialogue()?;
         Some(env.new_string(page).ok()?.into_raw())
-    })).ok().flatten().unwrap_or_else(ptr::null_mut)
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or_else(ptr::null_mut)
 }
 
 #[unsafe(no_mangle)]

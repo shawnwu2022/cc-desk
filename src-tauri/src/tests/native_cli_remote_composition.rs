@@ -2747,43 +2747,81 @@ async fn workbench_dialogue_and_original_snapshot_share_one_admitted_peer() {
     let supervisor = Arc::new(NativeRunSupervisor::new(transports.clone()));
     let fixture = Fixture::with_runtime_environment("hold", supervisor, transports, true);
     let runtime = Arc::new(NativeRuntime::with_owned_components_for_test(
-        fixture.service.clone(), fixture.transports.clone(), fixture.supervisor.clone(),
+        fixture.service.clone(),
+        fixture.transports.clone(),
+        fixture.supervisor.clone(),
     ));
     let status = fixture.start();
     let host = Arc::new(RemoteHostService::default());
     let mut cleanup = Cleanup {
-        supervisor: fixture.supervisor.clone(), host: host.clone(), run: status.run.clone(),
-        pin: Some(fixture.supervisor.pin_shutdown(&status.run)), stop: None, proofs: Vec::new(),
+        supervisor: fixture.supervisor.clone(),
+        host: host.clone(),
+        run: status.run.clone(),
+        pin: Some(fixture.supervisor.pin_shutdown(&status.run)),
+        stop: None,
+        proofs: Vec::new(),
     };
     let deadline = Instant::now() + Duration::from_secs(8);
     while fixture.child_reports() == 0 || fixture.events.lock().is_empty() {
         assert!(Instant::now() < deadline);
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    let admission = fixture.supervisor.admit_remote_run(
-        fixture.service.access(&fixture.caller, &status.run).unwrap(), &status.run,
-    ).unwrap();
+    let admission = fixture
+        .supervisor
+        .admit_remote_run(
+            fixture
+                .service
+                .access(&fixture.caller, &status.run)
+                .unwrap(),
+            &status.run,
+        )
+        .unwrap();
     let expected = admission.scope().unwrap();
     let (_, still_live) = admission.network_checks().unwrap();
     let (c, h, _grant, cancel) = channels::channels(expected.clone()).await;
     cleanup.proofs.extend([c.authority(), h.authority()]);
     let h = Arc::new(h);
     let reader: crate::remote_host::DialogueReader = Arc::new(move |offset, end| {
-        (offset == 0 && Instant::now() < end && still_live()).then(|| (vec![wire::DialogueLine {
-            assistant: true, text: "Synthetic conversation for the original run only".into(), truncated: false,
-        }], false))
+        (offset == 0 && Instant::now() < end && still_live()).then(|| {
+            (
+                vec![wire::DialogueLine {
+                    assistant: true,
+                    text: "Synthetic conversation for the original run only".into(),
+                    truncated: false,
+                }],
+                false,
+            )
+        })
     });
-    assert!(host.adopt_with_dialogue(admission, h, &runtime, Some(reader)).is_ok());
+    assert!(host
+        .adopt_with_dialogue(admission, h, &runtime, Some(reader))
+        .is_ok());
     let proof = c.client_installed().await.unwrap();
     let client = NativeClient::from_installed(c, proof).unwrap();
     let budget = Duration::from_secs(1);
-    let query = |offset| wire::encode(&wire::Message::DialogueRead { profile: 1, request: "1".into(), offset }).unwrap();
+    let query = |offset| {
+        wire::encode(&wire::Message::DialogueRead {
+            profile: 1,
+            request: "1".into(),
+            offset,
+        })
+        .unwrap()
+    };
     let page = client.exchange(&query(0), budget).await.unwrap();
     assert!(matches!(wire::decode(&page).unwrap(),
         wire::Message::DialoguePage { lines: Some(lines), .. } if lines.len() == 1 && lines[0].text.starts_with("Synthetic conversation")));
     let no_page = client.exchange(&query(32), budget).await.unwrap();
-    assert!(matches!(wire::decode(&no_page).unwrap(), wire::Message::DialoguePage { lines: None, .. }));
-    let snapshot = client.snapshot(br#"{"message":"Snapshot","profile":1,"request":"2"}"#, budget).await.unwrap();
+    assert!(matches!(
+        wire::decode(&no_page).unwrap(),
+        wire::Message::DialoguePage { lines: None, .. }
+    ));
+    let snapshot = client
+        .snapshot(
+            br#"{"message":"Snapshot","profile":1,"request":"2"}"#,
+            budget,
+        )
+        .await
+        .unwrap();
     assert_eq!(snapshot.stamp.target.run, expected.run);
     assert_eq!(snapshot.stamp.target.generation, expected.generation);
     // Retirement must fence a later compact read on this exact connection.

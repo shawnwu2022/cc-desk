@@ -7,7 +7,6 @@ use crate::{
         prepare_catalogue_read, verify_catalog, verify_catalogue_route_offer_for, verify_ready,
         verify_workspace_route_offer,
     },
-
 };
 use cc_desk_remote_record::appbind::CanonicalOrigin;
 use cc_desk_remote_security::{
@@ -1167,7 +1166,9 @@ fn run(
                     match (outcome, control) {
                         (LaunchResult::WithController(_), Some(verified)) => {
                             let authority = member.authorize_share(verified, now()?).ok()?;
-                            return play_viewer(&env, &facade, authority, addr, &rt, &p, &mut stop, false);
+                            return play_viewer(
+                                &env, &facade, authority, addr, &rt, &p, &mut stop, false,
+                            );
                         }
                         (LaunchResult::Started | LaunchResult::WithController(_), _) => {
                             Phase::Management(ManagementOutcome::Applied)

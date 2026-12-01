@@ -23,9 +23,14 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::Manager;
 
-pub(crate) type DialogueReader = Arc<dyn Fn(
-    u32, std::time::Instant,
-) -> Option<(Vec<cc_desk_remote_record::control_io::DialogueLine>, bool)> + Send + Sync>;
+pub(crate) type DialogueReader = Arc<
+    dyn Fn(
+            u32,
+            std::time::Instant,
+        ) -> Option<(Vec<cc_desk_remote_record::control_io::DialogueLine>, bool)>
+        + Send
+        + Sync,
+>;
 
 /// Both desktop close and explicit application exit use this same gate.
 pub(crate) fn request_app_exit(
@@ -699,8 +704,9 @@ impl RemoteHostService {
                 state.pins.push(pin);
             }
             let original = self.clone();
-            let worker =
-                tauri::async_runtime::spawn(async move { original.pump_peer_gated(channel, None, dialogue).await });
+            let worker = tauri::async_runtime::spawn(async move {
+                original.pump_peer_gated(channel, None, dialogue).await
+            });
             // Publish the original handle while the service lock is still held.
             // The worker cannot observe its Host before this custody is registered.
             self.state.lock().peer_pumps.push(Arc::new(PeerPump {
@@ -799,11 +805,27 @@ impl RemoteHostService {
                                     Ok(record) => record.dispatch(connection).await,
                                     Err(()) => Err(()),
                                 }
-                            } else if let (Some(reader), Ok(cc_desk_remote_record::control_io::Message::DialogueRead {
-                                request, offset, ..
-                            })) = (&dialogue, cc_desk_remote_record::control_io::decode(record.payload())) {
-                                Self::send_dialogue(&channel, &scope, fence, reader.clone(), request, offset)
-                                    .await.map_err(|_| ())
+                            } else if let (
+                                Some(reader),
+                                Ok(cc_desk_remote_record::control_io::Message::DialogueRead {
+                                    request,
+                                    offset,
+                                    ..
+                                }),
+                            ) = (
+                                &dialogue,
+                                cc_desk_remote_record::control_io::decode(record.payload()),
+                            ) {
+                                Self::send_dialogue(
+                                    &channel,
+                                    &scope,
+                                    fence,
+                                    reader.clone(),
+                                    request,
+                                    offset,
+                                )
+                                .await
+                                .map_err(|_| ())
                             } else {
                                 connection
                                     .dispatch_received(&record, Duration::from_secs(1))
@@ -850,14 +872,24 @@ impl RemoteHostService {
         let budget = Duration::from_millis(560);
         let end = std::time::Instant::now() + budget;
         let worker = tokio::task::spawn_blocking(move || reader(offset, end));
-        let page = tokio::time::timeout(budget, worker).await.ok()
-            .and_then(Result::ok).flatten();
+        let page = tokio::time::timeout(budget, worker)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten();
         let (lines, has_more) = page.map_or((None, false), |(lines, more)| (Some(lines), more));
         authority.check()?;
         let response = wire::encode(&wire::Message::DialoguePage {
-            profile: 1, request, offset, lines, has_more,
-        }).map_err(|_| DataError::Codec)?;
-        channel.send_projection(scope, fence, &response, Duration::from_millis(250)).await
+            profile: 1,
+            request,
+            offset,
+            lines,
+            has_more,
+        })
+        .map_err(|_| DataError::Codec)?;
+        channel
+            .send_projection(scope, fence, &response, Duration::from_millis(250))
+            .await
     }
 
     async fn join_peer_pump(&self) -> bool {

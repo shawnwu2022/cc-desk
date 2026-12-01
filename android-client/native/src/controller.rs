@@ -59,13 +59,20 @@ impl Control {
         self.dialogue_eligible && self.state.lock().ok().is_some_and(|s| s.active)
     }
     pub(crate) fn set_dialogue(&self, offset: i32) -> bool {
-        let Ok(mut s) = self.state.lock() else { return false };
-        if (offset != -1 && !self.dialogue_eligible) || !s.active || s.result.1 == 1
+        let Ok(mut s) = self.state.lock() else {
+            return false;
+        };
+        if (offset != -1 && !self.dialogue_eligible)
+            || !s.active
+            || s.result.1 == 1
             || (offset != -1 && !(0..=100_000).contains(&offset))
-            || (offset != -1 && offset % 32 != 0) {
+            || (offset != -1 && offset % 32 != 0)
+        {
             return false;
         }
-        let Some(generation) = s.view_generation.checked_add(1) else { return false };
+        let Some(generation) = s.view_generation.checked_add(1) else {
+            return false;
+        };
         s.view_generation = generation;
         s.dialogue_offset = u32::try_from(offset).ok();
         s.dialogue_page = None;
@@ -84,7 +91,9 @@ impl Control {
     }
     pub(crate) fn take_dialogue(&self) -> Option<String> {
         let mut s = self.state.lock().ok()?;
-        if !s.active || s.dialogue_offset.is_none() { return None; }
+        if !s.active || s.dialogue_offset.is_none() {
+            return None;
+        }
         s.dialogue_page.take()
     }
     pub(crate) fn take_frame(&self) -> Option<String> {
@@ -408,23 +417,32 @@ pub(crate) async fn serve(
         };
         if let Some(offset) = offset {
             let query = wire::Message::DialogueRead {
-                profile: 1, request: counter(&mut seq)?.to_string(), offset,
+                profile: 1,
+                request: counter(&mut seq)?.to_string(),
+                offset,
             };
-            let reply = tokio::select!{biased;_=stop.changed()=>return Ok(()),r=command(client,query)=>r?};
-            let wire::Message::DialoguePage { lines, has_more, .. } = reply else {
+            let reply =
+                tokio::select! {biased;_=stop.changed()=>return Ok(()),r=command(client,query)=>r?};
+            let wire::Message::DialoguePage {
+                lines, has_more, ..
+            } = reply
+            else {
                 return Err(DataError::Context);
             };
             let page = serde_json::json!({"offset":offset,"messages":lines,"has_more":has_more});
             let encoded = serde_json::to_string(&page).map_err(|_| DataError::Codec)?;
             {
                 let mut s = c.state.lock().map_err(|_| DataError::Context)?;
-                if s.active && s.view_generation == generation && s.dialogue_offset == Some(offset)
-                    && s.dialogue_last.as_ref() != Some(&encoded) {
+                if s.active
+                    && s.view_generation == generation
+                    && s.dialogue_offset == Some(offset)
+                    && s.dialogue_last.as_ref() != Some(&encoded)
+                {
                     s.dialogue_last = Some(encoded.clone());
                     s.dialogue_page = Some(encoded);
                 }
             }
-            tokio::select!{biased;_=stop.changed()=>return Ok(()),_=tokio::time::sleep(Duration::from_millis(1100))=>{}}
+            tokio::select! {biased;_=stop.changed()=>return Ok(()),_=tokio::time::sleep(Duration::from_millis(1100))=>{}}
             continue;
         }
         // This exact Host lane negotiates classic full-frame snapshots. There is
