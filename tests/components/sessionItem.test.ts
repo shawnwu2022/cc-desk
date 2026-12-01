@@ -144,6 +144,21 @@ it('Row_ClosedHistoryQueuedSaveKeepsDraft_045', async () => {
   expect(wrapper.find('input').exists()).toBe(false)
   expect(wrapper.get('.session-name').text()).toBe('Recoverable history draft')
 })
+it.each(['Enter', 'Escape'] as const)('Row_RenameLeavesCompositionKeysToIme_052 %s', async key => {
+  const history = { ...base, opened: false, processState: 'stopped' as const, renameState: 'editing' as const }
+  const wrapper = row(history)
+  const input = wrapper.get('input')
+  await input.setValue('会话名称')
+  const composing = new KeyboardEvent('keydown', { key, isComposing: true, cancelable: true, bubbles: true })
+  input.element.dispatchEvent(composing)
+  expect(composing.defaultPrevented).toBe(false)
+  expect(wrapper.emitted('rename-commit')).toBeUndefined()
+  expect(wrapper.emitted('rename-cancel')).toBeUndefined()
+  await input.trigger('keydown', { key })
+  if (key === 'Enter') expect(wrapper.emitted('rename-commit')).toEqual([[history.id, '会话名称']])
+  else expect(wrapper.emitted('rename-cancel')).toEqual([[history.id]])
+})
+
 function styleRules() {
   const source = readFileSync(resolve('src/components/sessions/SessionItem.vue'), 'utf8')
   const style = document.createElement('style')
