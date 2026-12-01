@@ -1,6 +1,10 @@
 {
   "schemaVersion": 1,
   "releases": {
+    "0.28.0-rc.21": {
+      "en": "Project and history fixes\n\n- Android keeps project results and pending reads when you reselect the current computer. If a history request finishes after access or the session list changes, the dialog explains how to retry instead of staying on Loading.\n- Android Workbench and desktop Projects avoid repeated search and grouping work without changing matching or sort order.\n- Test channel only. No physical handset or production relay acceptance.",
+      "zh": "项目与历史会话修复\n\n- 安卓重选当前电脑时保留项目和正在进行的读取。读取历史时如果权限或会话列表状态变了，弹窗会提示如何重试，而不是一直显示正在读取。\n- 安卓工作台和桌面项目页减少重复搜索和分组处理，匹配规则和排序不变。\n- 仅测试渠道，未做实体手机或生产中转验收。"
+    },
     "0.28.0-rc.20": {
       "en": "Workbench and desktop interaction fixes\n\n- Android keeps the scroll position stable when a refresh and a newer filter change overlap.\n- The desktop quick menu and advanced form agree on the next enabled tool. Menus keep focus on the destination after an action.\n- Composing text in a project or session rename no longer submits an unfinished name or dismisses the editor.\n- Test channel only. No physical handset, operating-system IME or production relay acceptance.",
       "zh": "工作台与桌面交互修复\n\n- 安卓工作台刷新与筛选切换同时发生时，旧刷新不会把列表拉回原来的滚动位置。\n- 桌面快捷菜单和高级选项使用相同的备用工具；菜单操作不再夺回已交给目标控件的焦点。\n- 项目和会话改名时，输入法选词及取消选词不会提交半成品或关闭编辑器。\n- 仅测试渠道，未做实体手机、系统输入法或生产中转验收。"
