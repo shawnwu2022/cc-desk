@@ -8,13 +8,18 @@ use crate::cli::{
     types::WireU64,
 };
 use cc_desk_remote_security::{
+    session_catalogue::LiveCatalogueLocator,
     session_management_channel::{
         self, ChannelError, ManagementDispatch, ManagementOutcome, ManagementRequest,
         VerifiedManagementRoute,
     },
     CancelToken, LocalIdentity, PeerPin, Unbound,
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 /// Built by the independent desktop management owner after it consumes its
@@ -27,6 +32,72 @@ pub(crate) struct ManagementRenameAdmission {
     pub(crate) commit_epoch: WireU64,
     pub(crate) current_peer: CurrentManagementPeer,
     pub(crate) claude_archive_changed: Arc<dyn Fn() + Send + Sync>,
+    pub(crate) workbench_references: Option<Arc<WorkbenchReferences>>,
+    pub(crate) reserve_controller: Option<Arc<ReserveController>>,
+}
+
+type ReserveController = dyn Fn(
+        crate::run_supervisor::NativeRunAdmission,
+        [u8; 16],
+        LiveCatalogueLocator,
+    ) -> Result<(), crate::cli::types::SafeError>
+    + Send
+    + Sync;
+
+/// Per-owner and per-device opaque navigation references. They do not grant
+/// operations: an exact live record must also reappear in management inventory.
+#[derive(Default)]
+pub(crate) struct WorkbenchReferences {
+    entries: parking_lot::Mutex<BTreeMap<LiveCatalogueLocator, ([u8; 32], Instant)>>,
+}
+impl WorkbenchReferences {
+    pub(crate) fn prune(&self) {
+        let now = Instant::now();
+        self.entries.lock().retain(|_, (_, end)| *end > now);
+    }
+
+    pub(crate) fn register(&self, locator: LiveCatalogueLocator) -> Option<[u8; 32]> {
+        self.register_at(locator, Instant::now())
+    }
+
+    fn register_at(&self, locator: LiveCatalogueLocator, now: Instant) -> Option<[u8; 32]> {
+        let mut entries = self.entries.lock();
+        if let Some((reference, end)) = entries.get(&locator) {
+            if *end > now {
+                return Some(*reference);
+            }
+            entries.remove(&locator);
+        }
+        if entries.len() >= 512 {
+            return None;
+        }
+        let mut reference = [0; 32];
+        reference[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        reference[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        entries.insert(locator, (reference, now + Duration::from_secs(180)));
+        Some(reference)
+    }
+
+    pub(crate) fn resolve(&self, reference: [u8; 32]) -> Option<LiveCatalogueLocator> {
+        let now = Instant::now();
+        let entries = self.entries.lock();
+        let mut found = entries
+            .iter()
+            .filter(|(_, (seen, end))| *seen == reference && *end > now);
+        let (&locator, _) = found.next()?;
+        found.next().is_none().then_some(locator)
+    }
+
+    fn existing(&self, locator: LiveCatalogueLocator) -> Option<[u8; 32]> {
+        self.existing_at(locator, Instant::now())
+    }
+
+    fn existing_at(&self, locator: LiveCatalogueLocator, now: Instant) -> Option<[u8; 32]> {
+        self.entries
+            .lock()
+            .get(&locator)
+            .and_then(|(reference, end)| (*end > now).then_some(*reference))
+    }
 }
 
 impl NativeRuntime {
@@ -68,6 +139,8 @@ impl NativeRuntime {
         let close = self.supervisor.clone();
         let run_supervisor = self.supervisor.clone();
         let launch = self.service.clone();
+        let binding = self.binding().ok();
+        let resume_starts = self.owned_job_starts.clone();
         session_management_channel::serve_with_inventory(
             stream,
             identity,
@@ -98,9 +171,19 @@ impl NativeRuntime {
                                 &listing.current_peer,
                             )
                             .map_err(|_| ChannelError::Denied)?;
-                        for (row, physical) in records {
+                        for (mut row, physical) in records {
                             if row.archived != (mode == ListMode::Archived) {
                                 continue;
+                            }
+                            if let Some(reference) =
+                                listing.workbench_references.as_ref().and_then(|refs| {
+                                    refs.existing(LiveCatalogueLocator {
+                                        source: source.key(),
+                                        physical,
+                                    })
+                                })
+                            {
+                                row.reference = reference;
                             }
                             physical_rows
                                 .entry(physical)
@@ -145,13 +228,14 @@ impl NativeRuntime {
                             &preparing.current_peer,
                         )
                         .ok()?;
-                    Some((grant.token(), (retained, grant)))
+                    Some((grant.token(), (retained, grant, physical)))
                 })
                 .await
                 .ok()
                 .flatten()
             },
-            move |(retained, grant), action, token, cancel, end| async move {
+                        move |(retained, grant, physical), action, token, cancel, end| async move {
+                let locator = LiveCatalogueLocator { source: retained.key(), physical };
                 tokio::task::spawn_blocking(move || {
                     let _catalogue_mutation = catalogue_fence.begin_mutation();
                     let peer = admission.current_peer.clone();
@@ -168,6 +252,11 @@ impl NativeRuntime {
                         Ok(exact)
                     });
                     let mut view = None;
+                    let control = matches!(
+                        action,
+                        cc_desk_remote_security::session_management::ManagementAction::Control
+                    );
+                    let controller_prepared = std::cell::Cell::new(false);
                     if write
                         .execute_remote_rename(
                             &admission.caller,
@@ -176,7 +265,7 @@ impl NativeRuntime {
                             grant,
                             token,
                             &action,
-                            fenced,
+                            fenced.clone(),
                             || (admission.claude_archive_changed)(),
                             |receipt, check| {
                                 close
@@ -193,6 +282,20 @@ impl NativeRuntime {
                                     .as_ref()
                                     .ok_or_else(|| error("NATIVE_RUNTIME_NOT_READY"))?
                                     .admit_remote_run(access, &receipt.run)?;
+                                if control {
+                                    let reserve = admission
+                                        .reserve_controller
+                                        .as_ref()
+                                        .ok_or_else(|| error("REMOTE_HOST_AUTHORITY"))?;
+                                    check()?;
+                                    reserve(
+                                        original,
+                                                                                session_management_channel::control_offer_id(token),
+                                        locator,
+                                    )?;
+                                    controller_prepared.set(true);
+                                    return Ok(());
+                                }
                                 let live = Arc::new(move || {
                                     !view_cancel.is_cancelled() && tokio::time::Instant::now() < end
                                 });
@@ -205,10 +308,73 @@ impl NativeRuntime {
                                 view = Some(ManagementDispatch::Projection(source));
                                 Ok(())
                             },
+                            |original, request, check| {
+                                use crate::cli::{
+                                    output_route::OutputRoutes, run_registry::LaunchPhase,
+                                };
+                                let reserve = admission
+                                    .reserve_controller
+                                    .as_ref()
+                                    .ok_or_else(|| error("REMOTE_HOST_AUTHORITY"))?;
+                                let routes = OutputRoutes::new(1);
+                                let binding = binding.clone();
+                                let identity = admission.caller.clone();
+                                let status = launch.resume_workbench_managed(
+                                    &admission.caller,
+                                    original,
+                                    &request,
+                                    |_| {
+                                        routes.bind(
+                                            1,
+                                            Box::new(move || {
+                                                binding
+                                                    .as_ref()
+                                                    .ok_or_else(|| error("REMOTE_HOST_AUTHORITY"))?
+                                                    .check_admitted(&identity)
+                                            }),
+                                            || Ok(tauri::ipc::Channel::new(|_| Ok(()))),
+                                        )
+                                    },
+                                    &resume_starts,
+                                    &|| check(),
+                                )?;
+                                if status.phase != LaunchPhase::Running {
+                                    return Err(error("REMOTE_RESUME_NOT_RUNNING"));
+                                }
+                                // Once the successor exists, the exited run
+                                // must no longer be the current management head.
+                                // Device authority remains live before handoff.
+                                if fenced()? != (admission.current_peer)()? {
+                                    return Err(error("REMOTE_HOST_AUTHORITY"));
+                                }
+                                if let Ok(access) = launch.access(&admission.caller, &status.run) {
+                                    if let Some(run) =
+                                        run_supervisor.as_ref().and_then(|supervisor| {
+                                            supervisor.admit_remote_run(access, &status.run).ok()
+                                        })
+                                    {
+                                        fenced()?;
+                                        if reserve(
+                                            run,
+                                                                                    session_management_channel::control_offer_id(token),
+                                        locator,
+                                        )
+                                        .is_ok()
+                                        {
+                                            controller_prepared.set(true);
+                                        }
+                                    }
+                                }
+                                Ok(())
+                            },
                         )
                         .is_ok()
                     {
-                        view.unwrap_or_else(|| ManagementOutcome::Applied.into())
+                        if controller_prepared.get() {
+                            ManagementOutcome::ControlPrepared.into()
+                        } else {
+                            view.unwrap_or_else(|| ManagementOutcome::Applied.into())
+                        }
                     } else {
                         // The provider could have written before the final fence.
                         ManagementOutcome::Unknown.into()
@@ -219,5 +385,37 @@ impl NativeRuntime {
             },
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod workbench_reference_tests {
+    use super::*;
+
+    #[test]
+    fn workbench_reference_is_exact_device_source_and_expiry() {
+        let a = WorkbenchReferences::default();
+        let b = WorkbenchReferences::default();
+        let at = Instant::now();
+        let locator = LiveCatalogueLocator {
+            source: [1; 32],
+            physical: [3; 32],
+        };
+        let other_source = LiveCatalogueLocator {
+            source: [2; 32],
+            ..locator
+        };
+        let other_session = LiveCatalogueLocator {
+            physical: [4; 32],
+            ..locator
+        };
+        let reference = a.register_at(locator, at).unwrap();
+        assert_eq!(a.register_at(locator, at), Some(reference));
+        assert_ne!(a.register_at(other_source, at), Some(reference));
+        assert_ne!(a.register_at(other_session, at), Some(reference));
+        assert_ne!(b.register_at(locator, at), Some(reference));
+        let expiry = at + Duration::from_secs(180);
+        assert_eq!(a.existing_at(locator, expiry), None);
+        assert_ne!(a.register_at(locator, expiry), Some(reference));
     }
 }

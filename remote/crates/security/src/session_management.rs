@@ -35,6 +35,8 @@ pub enum ManagementAction {
     Archive,
     Restore,
     Reconnect,
+    Control,
+    Resume,
     Close,
 }
 
@@ -72,6 +74,8 @@ enum OtherKind {
     Archive,
     Restore,
     Reconnect,
+    Control,
+    Resume,
     Close,
 }
 
@@ -102,6 +106,8 @@ impl ManagementAction {
                 OtherKind::Archive => Self::Archive,
                 OtherKind::Restore => Self::Restore,
                 OtherKind::Reconnect => Self::Reconnect,
+                OtherKind::Control => Self::Control,
+                OtherKind::Resume => Self::Resume,
                 OtherKind::Close => Self::Close,
             },
         };
@@ -122,7 +128,10 @@ impl ManagementAction {
     }
 
     fn requires_run(&self) -> bool {
-        matches!(self, Self::Reconnect | Self::Close)
+        matches!(
+            self,
+            Self::Reconnect | Self::Control | Self::Resume | Self::Close
+        )
     }
 }
 

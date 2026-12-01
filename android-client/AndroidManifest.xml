@@ -8,7 +8,7 @@
     <application android:label="CC Desk Development" android:icon="@mipmap/ccdesk_launcher" android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:extractNativeLibs="false" android:allowBackup="false" android:usesCleartextTraffic="false" android:supportsRtl="true">
         <activity android:name=".ScanActivity" android:exported="false" android:screenOrientation="portrait"/>
-        <activity android:name=".MainActivity" android:exported="true">
+        <activity android:name=".MainActivity" android:configChanges="uiMode" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>

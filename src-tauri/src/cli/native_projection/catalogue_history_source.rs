@@ -349,6 +349,7 @@ impl RetainedHistory {
                     read_failure,
                     archived,
                     opencode_archive,
+                    updated_at,
                     ..
                 } = item
                 else {
@@ -443,6 +444,14 @@ impl RetainedHistory {
                         // A history row alone never proves the original run closed.
                         lifecycle: DisplayLifecycle::History,
                         title,
+                        project_label: None,
+                        provider: None,
+                        activity_ms: updated_at.as_deref().and_then(|value| {
+                            chrono::DateTime::parse_from_rfc3339(value)
+                                .ok()
+                                .map(|date| date.timestamp_millis())
+                                .filter(|time| (946684800000..=253402300799999).contains(time))
+                        }),
                     },
                     native_id: native_session_id,
                     session_key,
@@ -484,6 +493,9 @@ mod tests {
             archive: ArchiveEvidence::NotArchived,
             lifecycle: DisplayLifecycle::History,
             title: "Allowed title".into(),
+            project_label: None,
+            provider: None,
+            activity_ms: None,
         });
         rows[4].source = [9; 32];
         retained.apply_owned_lifecycle(

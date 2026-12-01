@@ -3,9 +3,11 @@
 use super::{
     control, decode, hex, invitation_codes,
     setup::TrustedHostProfile,
-    store::{RelayPair, RevokeApproval, State as DeviceState, Store},
-    ApprovalMachine, ObserverApproval, RelayCandidate, RelayInvite, SignedObserverReceipt,
-    VerifiedCandidate,
+    store::{
+        DeviceSummary, FullAccessUpgrade, RelayPair, RevokeApproval, State as DeviceState, Store,
+    },
+    ApprovalMachine, ObserverApproval, PairingChoice, RelayCandidate, RelayInvite,
+    SignedObserverReceipt, VerifiedCandidate,
 };
 use crate::{
     cli::{
@@ -21,7 +23,7 @@ use cc_desk_remote_transport::wss::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     net::SocketAddr,
     path::PathBuf,
     sync::Arc,
@@ -52,6 +54,7 @@ pub(crate) struct Owner {
     store: Arc<Store>,
     revocations_pending_relay: parking_lot::Mutex<HashSet<[u8; 16]>>,
     sharing: Mutex<Option<shares_owner::Task>>,
+    workbenches: Mutex<HashMap<[u8; 16], shares_owner::Task>>,
     runtime: Arc<crate::cli::native_runtime::NativeRuntime>,
     host_service: Arc<crate::remote_host::RemoteHostService>,
 }
@@ -82,6 +85,7 @@ pub(crate) struct Snapshot {
     pending: Vec<Pending>,
     devices: Vec<Device>,
     scope_choices: Vec<()>,
+    full_access_pairing: bool,
     setup_expired: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     ordinary_share_unavailable: Option<bool>,
@@ -112,6 +116,7 @@ pub(crate) struct Device {
     identity: DeviceTarget,
     sharing: &'static str,
     revocation_pending: bool,
+    full_access_recorded: bool,
 }
 impl Device {
     fn display(d: super::store::DeviceSummary, sharing: Option<([u8; 16], u8)>) -> Self {
@@ -128,6 +133,7 @@ impl Device {
                 _ => "none",
             },
             revocation_pending: d.state == DeviceState::Revoked,
+            full_access_recorded: d.full_access_recorded,
             identity: DeviceTarget {
                 tunnel: hex(&d.tunnel),
                 phone_id: hex(&d.phone_id),
@@ -143,7 +149,7 @@ pub(crate) enum Operation {
     Create(u16),
     Cancel(String),
     Reject(Pending),
-    Approve(Pending, bool),
+    Approve(Pending, PairingChoice),
 }
 
 impl OwnerService {
@@ -167,6 +173,7 @@ impl OwnerService {
                     create,
                     configured.endpoint_spki(),
                     configured.endpoint().clone(),
+                    configured.epochs(),
                 )
             };
             match open(false) {
@@ -181,13 +188,38 @@ impl OwnerService {
         let _install = self.install_lock.lock().await;
         let previous = self.active.lock().clone();
         if let Some(previous) = previous {
+            previous.stop_workbenches(None).await?;
             previous.stop_share(None).await?;
         }
         binding.check_admitted(&caller)?;
-        let ticket = uuid::Uuid::new_v4().to_string();
-        let endpoint = profile.endpoint().as_str().to_owned();
-        let owner = Arc::new(Owner {
-            ticket: ticket.clone(),
+        let owner = Self::new_owner(
+            binding,
+            caller,
+            profile,
+            address,
+            Arc::new(store),
+            runtime,
+            host_service,
+        );
+        let ticket = owner.ticket.clone();
+        let endpoint = owner.profile.endpoint().as_str().to_owned();
+        if let Some(old) = self.active.lock().replace(owner) {
+            old.lifetime.revoke();
+        }
+        Ok((ticket, endpoint))
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn new_owner(
+        binding: &Arc<DocumentBinding<NativeRun>>,
+        caller: CallerIdentity,
+        profile: Arc<TrustedHostProfile>,
+        address: SocketAddr,
+        store: Arc<Store>,
+        runtime: Arc<crate::cli::native_runtime::NativeRuntime>,
+        host_service: Arc<crate::remote_host::RemoteHostService>,
+    ) -> Arc<Owner> {
+        Arc::new(Owner {
+            ticket: uuid::Uuid::new_v4().to_string(),
             caller,
             document: Arc::downgrade(binding),
             profile,
@@ -195,17 +227,90 @@ impl OwnerService {
             lifetime: NativeRevocation::new(),
             deadline: Instant::now() + Duration::from_secs(720),
             state: Mutex::new(Cache::default()),
-            store: Arc::new(store),
+            store,
             revocations_pending_relay: parking_lot::Mutex::default(),
             sharing: Mutex::new(None),
+            workbenches: Mutex::default(),
             runtime,
             host_service,
-        });
-        if let Some(old) = self.active.lock().replace(owner) {
-            old.lifetime.revoke();
-        }
-        Ok((ticket, endpoint))
+        })
     }
+
+    pub(crate) fn needs_cold_recovery(&self) -> bool {
+        self.active.lock().is_none()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn recover_cold(
+        &self,
+        binding: &Arc<DocumentBinding<NativeRun>>,
+        caller: CallerIdentity,
+        profile: Arc<TrustedHostProfile>,
+        address: SocketAddr,
+        parent: PathBuf,
+        runtime: Arc<crate::cli::native_runtime::NativeRuntime>,
+        host_service: Arc<crate::remote_host::RemoteHostService>,
+        window: &Window,
+    ) -> Result<bool, SafeError> {
+        binding.check_admitted(&caller)?;
+        let recovery_profile = profile.clone();
+        let Some((store, devices)) = tokio::task::spawn_blocking(move || {
+            let store = match Store::new(
+                &parent,
+                false,
+                recovery_profile.endpoint_spki(),
+                recovery_profile.endpoint().clone(),
+                recovery_profile.epochs(),
+            ) {
+                Ok(store) => store,
+                Err(StoreError::Missing) => return Ok::<_, SafeError>(None),
+                Err(_) => return Err(locked()),
+            };
+            let devices = store
+                .list_locked()
+                .map_err(|_| locked())?
+                .into_iter()
+                .filter(|device| {
+                    device.state == DeviceState::Confirmed && device.full_access_recorded
+                })
+                .collect::<Vec<_>>();
+            Ok((!devices.is_empty()).then_some((store, devices)))
+        })
+        .await
+        .map_err(|_| locked())??
+        else {
+            return Ok(false);
+        };
+        let _install = self.install_lock.lock().await;
+        if self.active.lock().is_some() {
+            self.same_document_owner(&caller, binding)?;
+            return Ok(true);
+        }
+        let owner = Self::new_owner(
+            binding,
+            caller,
+            profile,
+            address,
+            Arc::new(store),
+            runtime,
+            host_service,
+        );
+        let (_, pairs) = owner.listing().await?;
+        let live = recoverable_tunnels(&devices, &pairs);
+        if live.is_empty() {
+            return Ok(false);
+        }
+        owner.check_document()?;
+        self.active.lock().replace(owner.clone());
+        // Routes still re-read exact membership and sealed authority before
+        // publishing. Never create a device or upgrade a legacy permission.
+        for tunnel in live {
+            owner.check_document()?;
+            let _ = owner.start_authorized_workbench(tunnel, window).await;
+        }
+        Ok(true)
+    }
+
     pub(crate) fn get(
         &self,
         ticket: &str,
@@ -249,9 +354,10 @@ impl OwnerService {
         &self,
         caller: &CallerIdentity,
         binding: &Arc<DocumentBinding<NativeRun>>,
+        window: &Window,
     ) -> Result<(String, String, Snapshot), SafeError> {
         let owner = self.same_document_owner(caller, binding)?;
-        let snapshot = owner.current().await?;
+        let snapshot = owner.current_and_restore_workbench(window).await?;
         Ok((
             owner.ticket.clone(),
             owner.profile.endpoint().as_str().to_owned(),
@@ -431,15 +537,9 @@ impl Owner {
         let devices = tokio::task::spawn_blocking(move || -> Result<Vec<Device>, SafeError> {
             let devices = store.list_locked().map_err(|_| locked())?;
             let mut result = Vec::new();
-            for d in devices {
-                let candidate = RelayPair {
-                    request_id: d.request_id,
-                    tunnel: d.tunnel,
-                    phone_id: d.phone_id,
-                    phone_relay_public_key_sec1: d.phone_relay_public_key_sec1,
-                    endpoint_binding: d.endpoint_binding,
-                };
-                if !pairs.iter().any(|p| party_matches(p, &candidate)) {
+            for mut d in devices {
+                let candidate = RelayPair::from_device(&d);
+                if require_one_live_member(&pairs, &candidate).is_err() {
                     if d.state == DeviceState::Revoked && unresolved.contains(&d.tunnel) {
                         result.push(Device::display(d, sharing));
                     }
@@ -449,6 +549,16 @@ impl Owner {
                     store
                         .reconcile_present(&candidate)
                         .map_err(|_| uncertain())?;
+                    d = store
+                        .list_locked()
+                        .map_err(|_| locked())?
+                        .into_iter()
+                        .find(|record| {
+                            record.state == DeviceState::Confirmed
+                                && record.tunnel == candidate.tunnel
+                                && record.request_id == candidate.request_id
+                        })
+                        .ok_or_else(locked)?;
                 }
                 result.push(Device::display(d, sharing));
             }
@@ -462,9 +572,48 @@ impl Owner {
             pending,
             devices,
             scope_choices: Vec::new(),
+            full_access_pairing: true,
             setup_expired: false,
             ordinary_share_unavailable: None,
         })
+    }
+
+    pub(crate) async fn current_and_restore_workbench(
+        self: &Arc<Self>,
+        window: &Window,
+    ) -> Result<Snapshot, SafeError> {
+        let mut snapshot = self.current().await?;
+        if snapshot.setup_expired || self.check().is_err() {
+            return Ok(snapshot);
+        }
+        let Ok(_serial) = self.state.try_lock() else {
+            return Ok(snapshot);
+        };
+        let missing = {
+            let workbenches = self.workbenches.lock().await;
+            snapshot
+                .devices
+                .iter()
+                .filter(|item| item.full_access_recorded && !item.revocation_pending)
+                .filter_map(|item| decode::<16>(&item.identity.tunnel).ok())
+                .find(|tunnel| {
+                    workbenches
+                        .get(tunnel)
+                        .is_none_or(|task| task.completely_retired())
+                })
+        };
+        // Initialize at most one additional exact route per refresh; the
+        // admission independently rereads authenticated Relay membership.
+        if let Some(tunnel) = missing {
+            if self
+                .start_authorized_workbench(tunnel, window)
+                .await
+                .is_err()
+            {
+                snapshot.ordinary_share_unavailable = Some(true);
+            }
+        }
+        Ok(snapshot)
     }
 
     pub(crate) async fn current(&self) -> Result<Snapshot, SafeError> {
@@ -526,6 +675,7 @@ impl Owner {
             pending: Vec::new(),
             devices,
             scope_choices: Vec::new(),
+            full_access_pairing: true,
             setup_expired: Instant::now() >= self.deadline,
             ordinary_share_unavailable: None,
         })
@@ -605,7 +755,7 @@ impl Owner {
                 }
                 cache.invite = None;
             }
-            Operation::Approve(pending, share_ordinary) => {
+            Operation::Approve(pending, choice) => {
                 let (current, _) = self.listing().await?;
                 let Some((view, verified)) = current
                     .as_ref()
@@ -626,7 +776,7 @@ impl Owner {
                         None,
                         self.profile.endpoint_spki(),
                         self.profile.epochs(),
-                        share_ordinary,
+                        choice,
                     )
                     .map_err(|_| locked())?,
                 );
@@ -666,6 +816,17 @@ impl Owner {
                     return Err(uncertain());
                 }
                 cache.invite = None;
+                if choice.full_access() {
+                    let mut snapshot = self.snapshot(&mut cache).await?;
+                    if self
+                        .start_authorized_workbench(issued.tunnel, window)
+                        .await
+                        .is_err()
+                    {
+                        snapshot.ordinary_share_unavailable = Some(true);
+                    }
+                    return Ok(snapshot);
+                }
                 if issued.share_ordinary {
                     let shared = self
                         .start_ordinary_after_pairing(&consent, &issued, window)
@@ -679,6 +840,86 @@ impl Owner {
             }
         }
         self.snapshot(&mut cache).await
+    }
+
+    pub(crate) async fn upgrade_existing(
+        self: &Arc<Self>,
+        target: DeviceTarget,
+        app: &AppHandle,
+        window: &Window,
+    ) -> Result<Snapshot, SafeError> {
+        let mut cache = self
+            .state
+            .try_lock()
+            .map_err(|_| error("REMOTE_PAIRING_BUSY"))?;
+        self.check()?;
+        let store = self.store.clone();
+        let device = tokio::task::spawn_blocking(move || {
+            store
+                .list_locked()
+                .map_err(|_| locked())?
+                .into_iter()
+                .find(|d| {
+                    d.state == DeviceState::Confirmed
+                        && hex(&d.tunnel) == target.tunnel
+                        && hex(&d.phone_id) == target.phone_id
+                        && hex(&d.phone_endpoint_spki) == target.phone_endpoint_spki
+                        && hex(&d.phone_relay_public_key_sec1) == target.phone_relay_public_key_sec1
+                        && hex(&d.endpoint_binding) == target.endpoint_binding
+                })
+                .ok_or_else(locked)
+        })
+        .await
+        .map_err(|_| uncertain())??;
+        if device.full_access_recorded {
+            return self.snapshot(&mut cache).await;
+        }
+        let exact = RelayPair::from_device(&device);
+        let tunnel = exact.tunnel;
+        let (_, pairs) = self.listing().await?;
+        require_one_live_member(&pairs, &exact)?;
+        let consent = Arc::new(FullAccessUpgrade::show(app, window, device).map_err(|_| locked())?);
+        let upgraded = async {
+            while consent.pending() {
+                self.check()?;
+                if consent.approved() {
+                    let (_, pairs) = self.listing().await?;
+                    require_one_live_member(&pairs, &exact)?;
+                    let owner = self.clone();
+                    let decision = consent.clone();
+                    let accepted = tokio::task::spawn_blocking(move || {
+                        owner.store.upgrade_local(&decision, &exact, || {
+                            owner.check().map_err(|_| StoreError::Unauthorized)
+                        })
+                    })
+                    .await
+                    .map_err(|_| uncertain())?
+                    .map_err(|_| uncertain())?;
+                    if !accepted {
+                        return Err(locked());
+                    }
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            Ok(())
+        }
+        .await;
+        consent.cancel();
+        upgraded?;
+        let mut snapshot = self.snapshot(&mut cache).await?;
+        if snapshot
+            .devices
+            .iter()
+            .any(|d| d.identity.tunnel == hex(&tunnel) && d.full_access_recorded)
+            && self
+                .start_authorized_workbench(tunnel, window)
+                .await
+                .is_err()
+        {
+            snapshot.ordinary_share_unavailable = Some(true);
+        }
+        Ok(snapshot)
     }
 
     pub(crate) async fn revoke_existing(
@@ -736,9 +977,12 @@ impl Owner {
             if let Some(tunnel) = retired {
                 denied_here = true;
                 self.revocations_pending_relay.lock().insert(tunnel);
-                let stopped = self.stop_share(Some(tunnel)).await;
+                let (stopped, workbench_stopped) = tokio::join!(
+                    self.stop_share(Some(tunnel)),
+                    self.stop_workbenches(Some(tunnel))
+                );
                 let relay = self.retire_relay_pair(&exact).await;
-                if relay.is_ok() && stopped.is_ok() {
+                if relay.is_ok() && stopped.is_ok() && workbench_stopped.is_ok() {
                     self.revocations_pending_relay.lock().remove(&tunnel);
                 }
                 break;
@@ -810,6 +1054,71 @@ fn qr_rows(payload: &str) -> Option<Vec<String>> {
             .collect(),
     )
 }
+fn recoverable_tunnels(devices: &[DeviceSummary], pairs: &[EnrollmentPair]) -> Vec<[u8; 16]> {
+    devices
+        .iter()
+        .filter_map(|device| {
+            (device.state == DeviceState::Confirmed
+                && device.full_access_recorded
+                && require_one_live_member(pairs, &RelayPair::from_device(device)).is_ok())
+            .then_some(device.tunnel)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn workbench_cold_restore_requires_durable_full_authority_and_exact_live_member() {
+    let full = |id: u8| DeviceSummary {
+        request_id: [id; 16],
+        phone_id: [id; 16],
+        phone_relay_public_key_sec1: [id; 65],
+        phone_endpoint_spki: [id; 91],
+        phone_grant_spki: [id; 91],
+        tunnel: [id; 16],
+        endpoint_binding: [id; 32],
+        state: DeviceState::Confirmed,
+        full_access_recorded: true,
+    };
+    let relay_pair = |d: &DeviceSummary| EnrollmentPair {
+        request_id: hex(&d.request_id),
+        tunnel: hex(&d.tunnel),
+        phone_id: hex(&d.phone_id),
+        phone_public_key_sec1: hex(&d.phone_relay_public_key_sec1),
+        endpoint_binding: hex(&d.endpoint_binding),
+    };
+    let mut old = full(2);
+    old.full_access_recorded = false;
+    let mut revoked = full(3);
+    revoked.state = DeviceState::Revoked;
+    let first = full(1);
+    let duplicated = full(4);
+    let changed = full(5);
+    let mut other = relay_pair(&changed);
+    other.endpoint_binding = hex(&[17; 32]);
+    let valid = full(6);
+    let pairs = [
+        relay_pair(&first),
+        relay_pair(&old),
+        relay_pair(&revoked),
+        relay_pair(&duplicated),
+        relay_pair(&duplicated),
+        other,
+        relay_pair(&valid),
+    ];
+    let devices = [first, old, revoked, duplicated, changed, valid, full(9)];
+    assert_eq!(recoverable_tunnels(&devices, &pairs), [[1; 16], [6; 16]]);
+}
+
+fn require_one_live_member(pairs: &[EnrollmentPair], exact: &RelayPair) -> Result<(), SafeError> {
+    let tunnel = hex(&exact.tunnel);
+    let mut matches = pairs.iter().filter(|p| p.tunnel == tunnel);
+    match (matches.next(), matches.next()) {
+        (Some(pair), None) if party_matches(pair, exact) => Ok(()),
+        _ => Err(locked()),
+    }
+}
+
 fn party_matches(p: &EnrollmentPair, exact: &RelayPair) -> bool {
     p.request_id == hex(&exact.request_id)
         && p.tunnel == hex(&exact.tunnel)

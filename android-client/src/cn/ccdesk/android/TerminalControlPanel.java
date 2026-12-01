@@ -13,6 +13,7 @@ import android.view.ViewTreeObserver;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -27,15 +28,32 @@ final class TerminalControlPanel extends LinearLayout {
         void send(String explicitText, Completion completion);
         void key(Key key, Completion completion);
         void leave();
+        default boolean chooseDialogue(int offset) { return false; }
     }
 
     private final Actions actions;
     private final ScrollView console;
+    private final ScrollView dialogueScroll;
+    private final LinearLayout dialogueBody;
+    private final LinearLayout statusBar;
+    private final android.widget.FrameLayout surfaces;
+    private NativeDesktopBackend.DialogueSnapshot currentDialogue;
+    private int dialogueOffset = -1;
+    private boolean dialogueAvailable;
     private final TextView output;
     private final TextView feedback;
     private final EditText draft;
     private final Button send;
     private final Button jumpToLatest;
+    private final ImageButton stop;
+    private final TextView header;
+    private final TextView mode, simple, subtitle, connection;
+    private final Button paste;
+    private final View modeDivider, outputDivider;
+    private final TextView modeHint;
+    private final LinearLayout modeOptions;
+    private final LinearLayout modeBar;
+    private boolean darkPalette;
     private final LinearLayout keys;
     private final HorizontalScrollView controls;
     private final Button toggleKeys;
@@ -50,7 +68,11 @@ final class TerminalControlPanel extends LinearLayout {
     private boolean closed;
     private long sequence;
 
-    TerminalControlPanel(Context context, String source, EnumSet<Key> supported, Actions actions) {
+    TerminalControlPanel(Context context, String source, boolean dark, EnumSet<Key> supported, Actions actions) {
+        this(context, source, null, dark, supported, actions);
+    }
+
+    TerminalControlPanel(Context context, String source, String host, boolean dark, EnumSet<Key> supported, Actions actions) {
         super(context);
         this.actions = actions;
         setOrientation(VERTICAL);
@@ -58,32 +80,102 @@ final class TerminalControlPanel extends LinearLayout {
         setPadding(padding, padding, padding, padding);
         LinearLayout appBar = new LinearLayout(context);
         appBar.setGravity(Gravity.CENTER_VERTICAL);
-        TextView header = new TextView(context);
-        header.setText("远程控制\n" + source);
-        header.setTextSize(18);
-        header.setMaxLines(3);
+        stop = new ImageButton(context);
+        stop.setScaleType(android.widget.ImageView.ScaleType.CENTER);
+        stop.setStateListAnimator(null);
+        stop.setPadding(0, 0, 0, 0);
+        stop.setContentDescription("退出并停止控制");
+        stop.setOnClickListener(unused -> leave());
+        appBar.addView(stop, new LayoutParams(dp(48), dp(48)));
+        header = new TextView(context);
+        header.setText(source);
+        header.setTextSize(14);
+        header.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        header.setPadding(dp(8), 0, dp(6), 0);
+        header.setMaxLines(2);
         header.setEllipsize(TextUtils.TruncateAt.END);
         header.setAccessibilityHeading(true);
-        appBar.addView(header, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
-        Button stop = new Button(context);
-        stop.setText("停止控制");
-        stop.setOnClickListener(unused -> leave());
-        appBar.addView(stop);
+        LinearLayout identity = new LinearLayout(context);
+        identity.setOrientation(VERTICAL);
+        identity.addView(header);
+        subtitle = new TextView(context);
+        subtitle.setText(host == null ? "" : host);
+        subtitle.setTextSize(11);
+        subtitle.setSingleLine(true);
+        subtitle.setEllipsize(TextUtils.TruncateAt.END);
+        subtitle.setPadding(dp(8), 0, dp(6), 0);
+        if (host == null || host.isEmpty()) subtitle.setVisibility(GONE);
+        identity.addView(subtitle);
+        appBar.addView(identity, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        connection = new TextView(context);
+        connection.setTextSize(11);
+        connection.setText("连接中");
+        connection.setSingleLine(true);
+        appBar.addView(connection);
+        connection.setPadding(0, 0, dp(4), 0);
         addView(appBar);
+
+        modeDivider = new View(context);
+        LayoutParams line = new LayoutParams(LayoutParams.MATCH_PARENT, dp(1));
+        line.topMargin = dp(4);
+        addView(modeDivider, line);
+        modeBar = new LinearLayout(context);
+        modeBar.setPadding(0, dp(10), 0, dp(10));
+        modeBar.setGravity(Gravity.CENTER_VERTICAL);
+        simple = new TextView(context);
+        simple.setText("简洁");
+        simple.setTextSize(11);
+        simple.setPadding(dp(9), dp(5), dp(9), dp(5));
+        simple.setEnabled(false);
+        simple.setOnClickListener(unused -> chooseDialogue(0));
+        simple.setContentDescription("简洁视图：当前会话不支持");
+        modeOptions = new LinearLayout(context);
+        modeOptions.setPadding(dp(3), dp(3), dp(3), dp(3));
+        modeOptions.setGravity(Gravity.CENTER_VERTICAL);
+        modeOptions.addView(simple);
+        mode = new TextView(context);
+        mode.setText("完整终端");
+        mode.setTextSize(11);
+        mode.setPadding(dp(8), dp(5), dp(8), dp(5));
+        mode.setOnClickListener(unused -> chooseDialogue(-1));
+        modeOptions.addView(mode);
+        modeBar.addView(modeOptions);
+        modeHint = new TextView(context);
+        modeHint.setText("仅在支持时提供简洁视图");
+        modeHint.setTextSize(11);
+        modeHint.setPadding(dp(10), 0, 0, 0);
+        modeHint.setMaxLines(2);
+        modeHint.setEllipsize(TextUtils.TruncateAt.END);
+        modeBar.addView(modeHint, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        addView(modeBar);
+        outputDivider = new View(context);
+        addView(outputDivider, new LayoutParams(LayoutParams.MATCH_PARENT, dp(1)));
 
         console = new ScrollView(context);
         console.setFillViewport(true);
         HorizontalScrollView horizontal = new HorizontalScrollView(context);
         output = new TextView(context);
         output.setTypeface(Typeface.MONOSPACE);
-        output.setTextSize(14);
+        output.setTextSize(13);
         output.setTextIsSelectable(true);
         output.setSaveEnabled(false);
         horizontal.addView(output);
         console.addView(horizontal);
-        addView(console, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1));
+        surfaces = new android.widget.FrameLayout(context);
+        surfaces.addView(console, new android.widget.FrameLayout.LayoutParams(-1, -1));
+        dialogueScroll = new ScrollView(context);
+        dialogueScroll.setSaveEnabled(false);
+        dialogueScroll.setFillViewport(true);
+        dialogueBody = new LinearLayout(context);
+        dialogueBody.setOrientation(VERTICAL);
+        dialogueBody.setSaveEnabled(false);
+        dialogueBody.setPadding(dp(4), dp(12), dp(4), dp(12));
+        dialogueScroll.addView(dialogueBody, new ScrollView.LayoutParams(-1, -2));
+        dialogueScroll.setVisibility(GONE);
+        surfaces.addView(dialogueScroll, new android.widget.FrameLayout.LayoutParams(-1, -1));
+        addView(surfaces, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1));
 
-        LinearLayout statusBar = new LinearLayout(context);
+        statusBar = new LinearLayout(context);
         statusBar.setGravity(Gravity.CENTER_VERTICAL);
         jumpToLatest = new Button(context);
         jumpToLatest.setText("最新输出");
@@ -98,21 +190,24 @@ final class TerminalControlPanel extends LinearLayout {
         });
 
         feedback = new TextView(context);
-        feedback.setText("等候电脑批准和手机确认");
+        feedback.setText("正在同步桌面终端…");
+        feedback.setTextSize(12);
         feedback.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         statusBar.addView(feedback, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
         statusBar.addView(jumpToLatest);
-        addView(statusBar, 1);
+        addView(statusBar, indexOfChild(surfaces));
 
         draft = new EditText(context);
-        draft.setHint("输入或粘贴单行文字，点发送；换行用回车键");
+        draft.setHint("输入指令或回复…");
+        draft.setTextSize(13);
+        draft.setMinHeight(dp(48));
+        draft.setPadding(dp(10), dp(4), dp(10), dp(4));
         draft.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE |
             InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         draft.setSaveEnabled(false);
         draft.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         draft.setMaxLines(3);
         draft.setFilters(new InputFilter[] {new InputFilter.LengthFilter(16384)});
-        addView(draft);
 
         send = new Button(context);
         draft.addTextChangedListener(new android.text.TextWatcher() {
@@ -122,7 +217,8 @@ final class TerminalControlPanel extends LinearLayout {
             }
             @Override public void afterTextChanged(android.text.Editable text) {}
         });
-        send.setText("发送文字");
+        send.setText("发送");
+        send.setContentDescription("发送终端文字");
         send.setOnClickListener(unused -> {
             String captured = draft.getText().toString();
             if (captured.isEmpty()) return;
@@ -138,22 +234,27 @@ final class TerminalControlPanel extends LinearLayout {
         });
         LinearLayout inputActions = new LinearLayout(context);
         inputActions.setGravity(Gravity.CENTER_VERTICAL);
-        inputActions.addView(send, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        inputActions.addView(draft, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        LayoutParams sendLayout = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        sendLayout.leftMargin = dp(6);
+        inputActions.addView(send, sendLayout);
         toggleKeys = new Button(context);
         toggleKeys.setOnClickListener(unused -> {
             keyShelf.toggle();
             layoutKeyShelf();
         });
-        inputActions.addView(toggleKeys);
-        addView(inputActions);
+        statusBar.addView(toggleKeys);
+        LayoutParams inputLayout = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        inputLayout.topMargin = dp(4);
+        addView(inputActions, inputLayout);
 
         controls = new HorizontalScrollView(context);
         controls.setFillViewport(false);
         controls.setHorizontalScrollBarEnabled(true);
-        controls.setScrollbarFadingEnabled(false);
+        controls.setScrollbarFadingEnabled(true);
         keys = new LinearLayout(context);
-        Key[] order = {Key.LEFT, Key.DOWN, Key.UP, Key.RIGHT, Key.TAB,
-            Key.ESCAPE, Key.CTRL_C, Key.BACKSPACE, Key.ENTER};
+        Key[] order = {Key.ESCAPE, Key.TAB, Key.CTRL_C, Key.UP, Key.DOWN,
+            Key.LEFT, Key.RIGHT, Key.BACKSPACE, Key.ENTER};
         for (Key key : order) {
             if (!supported.contains(key)) continue;
             Button action = new Button(context);
@@ -166,10 +267,22 @@ final class TerminalControlPanel extends LinearLayout {
             action.setMinimumHeight(dp(48));
             action.setPadding(dp(6), 0, dp(6), 0);
             action.setOnClickListener(unused -> request(false, (completion) -> actions.key(key, completion)));
-            keys.addView(action);
+            LayoutParams keyLayout = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+            if (keys.getChildCount() != 0) keyLayout.setMarginStart(dp(4));
+            keys.addView(action, keyLayout);
         }
         controls.addView(keys);
-        addView(controls);
+        LinearLayout keyLine = new LinearLayout(context);
+        keyLine.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+        keyLine.addView(controls, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        paste = new Button(context);
+        paste.setText("粘贴");
+        paste.setContentDescription("粘贴到输入框，不会发送");
+        paste.setOnClickListener(unused -> pasteIntoDraft());
+        LayoutParams pasteBox = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        pasteBox.setMarginStart(dp(5));
+        keyLine.addView(paste, pasteBox);
+        addView(keyLine, indexOfChild(inputActions));
         toggleKeys.setVisibility(supported.isEmpty() ? GONE : VISIBLE);
         layoutKeyShelf();
         setOnApplyWindowInsetsListener((view, insets) -> {
@@ -177,11 +290,81 @@ final class TerminalControlPanel extends LinearLayout {
             Insets ime = insets.getInsets(WindowInsets.Type.ime());
             setPadding(padding + safe.left, padding + safe.top, padding + safe.right,
                 padding + Math.max(safe.bottom, ime.bottom));
+            applySystemBars();
             keyShelf.updateIme(insets.isVisible(WindowInsets.Type.ime()));
             layoutKeyShelf();
             return WindowInsets.CONSUMED;
         });
+        applyAppearance(dark);
         updateEnabled();
+    }
+
+    void applyAppearance(boolean dark) {
+        darkPalette = dark;
+        int canvas = dark ? 0xff101823 : 0xfff8faff;
+        int surface = dark ? 0xff151f2e : 0xffedf2fa;
+        int ink = dark ? 0xffe6eefb : 0xff14243b;
+        int subdued = dark ? 0xffaebed5 : 0xff4b607c;
+        int outline = dark ? 0xff29394d : 0xffcbd7e7;
+        int accent = dark ? 0xffa8caff : 0xff244d8e;
+        setBackgroundColor(canvas);
+        header.setTextColor(ink);
+        subtitle.setTextColor(subdued);
+        simple.setTextColor(subdued);
+        updateConnectionBadge();
+        modeDivider.setBackgroundColor(outline);
+        outputDivider.setBackgroundColor(outline);
+        modeOptions.setBackground(chip(canvas, outline));
+        modeHint.setTextColor(subdued);
+        stop.setImageDrawable(new MobileLineIcon(MobileLineIcon.Mark.BACK, dp(26), accent));
+        stop.setBackground(new android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x226880a0), null, chip(-1, -1)));
+        styleDialogueMode();
+        if (dialogueOffset >= 0 && currentDialogue != null) renderDialogue(currentDialogue);
+        output.setTextColor(ink);
+        feedback.setTextColor(subdued);
+        draft.setTextColor(ink);
+        draft.setHintTextColor(subdued);
+        draft.setBackground(chip(surface, outline));
+        for (Button button : new Button[]{jumpToLatest, toggleKeys, paste})
+            styleButton(button, surface, outline, accent);
+        styleButton(send, dark ? 0xff20395f : 0xffe0ebff, outline, accent);
+        for (int i = 0; i < keys.getChildCount(); i++)
+            styleButton((Button) keys.getChildAt(i), surface, outline, accent);
+        applySystemBars();
+    }
+
+    private void applySystemBars() {
+        android.view.WindowInsetsController controller = getWindowInsetsController();
+        if (controller == null) return;
+        int light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+            | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+        controller.setSystemBarsAppearance(darkPalette ? 0 : light, light);
+    }
+
+    private android.graphics.drawable.GradientDrawable chip(int surface, int outline) {
+        android.graphics.drawable.GradientDrawable background = new android.graphics.drawable.GradientDrawable();
+        background.setColor(surface);
+        background.setCornerRadius(dp(6));
+        background.setStroke(dp(1), outline);
+        return background;
+    }
+
+    private void styleButton(Button button, int surface, int outline, int accent) {
+        button.setTextSize(11);
+        button.setAllCaps(false);
+        button.setStateListAnimator(null);
+        button.setElevation(0);
+        button.setTranslationZ(0);
+        button.setMinHeight(dp(48));
+        button.setMinimumHeight(dp(48));
+        button.setMinWidth(dp(48));
+        button.setMinimumWidth(dp(48));
+        button.setPadding(dp(8), 0, dp(8), 0);
+        button.setTextColor(new android.content.res.ColorStateList(
+            new int[][] {new int[] {-android.R.attr.state_enabled}, new int[0]}, new int[] {outline, accent}));
+        button.setBackground(new android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x226880a0), chip(surface, outline), null));
     }
 
     private int dp(int value) {
@@ -192,7 +375,8 @@ final class TerminalControlPanel extends LinearLayout {
         boolean visible = !closed && keys.getChildCount() != 0 && keyShelf.isVisible();
         int visibility = visible ? VISIBLE : GONE;
         if (controls.getVisibility() != visibility) controls.setVisibility(visibility);
-        String title = visible ? "隐藏快捷键" : "终端快捷键";
+        String title = visible ? "收起" : "快捷键";
+        toggleKeys.setContentDescription(visible ? "隐藏终端快捷键" : "显示终端快捷键");
         if (!title.contentEquals(toggleKeys.getText())) toggleKeys.setText(title);
         toggleKeys.setSelected(visible);
     }
@@ -207,8 +391,100 @@ final class TerminalControlPanel extends LinearLayout {
         }
     }
 
+    void updateDialogue(boolean eligible, NativeDesktopBackend.DialogueSnapshot page) {
+        if (closed) return;
+        if (dialogueAvailable != eligible) {
+            dialogueAvailable = eligible;
+            styleDialogueMode();
+        }
+        if (TerminalViewMode.returnToTerminal(dialogueOffset, eligible,
+                page == null ? null : page.offset, page != null && page.page != null)
+                && chooseDialogue(-1)) {
+            feedback.setText("简洁视图暂不可用，正在返回原会话终端…");
+            return;
+        }
+        if (dialogueOffset >= 0 && page != null && page.offset == dialogueOffset && page != currentDialogue) {
+            currentDialogue = page;
+            console.setVisibility(GONE);
+            dialogueScroll.setVisibility(VISIBLE);
+            statusBar.setVisibility(GONE);
+            styleDialogueMode();
+            renderDialogue(page);
+            updateConnectionBadge();
+        }
+    }
+
+    boolean showingOriginalTerminal() { return !closed && console.getVisibility() == VISIBLE; }
+
+    private boolean chooseDialogue(int offset) {
+        if (closed || pending || uncertain || !TerminalViewMode.canSwitch(dialogueOffset, offset, dialogueAvailable)
+            || !actions.chooseDialogue(offset)) return false;
+        dialogueOffset = offset;
+        currentDialogue = null;
+        dialogueBody.removeAllViews();
+        if (offset < 0) {
+            dialogueScroll.setVisibility(GONE);
+            console.setVisibility(VISIBLE);
+            statusBar.setVisibility(VISIBLE);
+            feedback.setText("正在同步完整终端…");
+        } else if (dialogueScroll.getVisibility() == VISIBLE) {
+            renderDialogue(null);
+        } else {
+            feedback.setText("正在读取原会话…");
+        }
+        active = false;
+        styleDialogueMode();
+        updateConnectionBadge();
+        updateEnabled();
+        return true;
+    }
+
+    private void styleDialogueMode() {
+        int outline = darkPalette ? 0xff29394d : 0xffcbd7e7;
+        int accent = darkPalette ? 0xffa8caff : 0xff244d8e;
+        int subdued = darkPalette ? 0xffaebed5 : 0xff4b607c;
+        int selected = darkPalette ? 0xff243a5b : 0xffdce8fa;
+        boolean compact = dialogueOffset >= 0;
+        simple.setEnabled(dialogueAvailable);
+        simple.setSelected(compact);
+        simple.setTextColor(dialogueAvailable ? accent : subdued);
+        simple.setBackground(compact ? chip(selected, outline) : null);
+        simple.setContentDescription(dialogueAvailable ? "简洁视图" : "简洁视图：当前连接不支持");
+        mode.setSelected(!compact);
+        mode.setTextColor(compact ? subdued : accent);
+        mode.setBackground(compact ? null : chip(selected, outline));
+        modeHint.setText(compact ? "对话只读 · 输入和审批请用完整终端" : "仅在支持时提供简洁视图");
+    }
+
+    private void renderDialogue(NativeDesktopBackend.DialogueSnapshot snapshot) {
+        if (!(getContext() instanceof android.app.Activity)) return;
+        RemoteHomeView appearance = new RemoteHomeView((android.app.Activity) getContext(), darkPalette);
+        dialogueBody.removeAllViews();
+        if (snapshot == null) {
+            appearance.body(dialogueBody, "正在读取原会话…", 14);
+            return;
+        }
+        if (snapshot.page == null) {
+            appearance.body(dialogueBody, "暂未读到结构化对话。完整终端仍可使用。", 14);
+        } else {
+            for (NativeDesktopBackend.HistoryMessage message : snapshot.page.messages)
+                appearance.conversationMessage(dialogueBody, message.assistant, message.text, message.truncated);
+            if (snapshot.page.messages.isEmpty())
+                appearance.body(dialogueBody, "这页没有可显示的消息。", 14);
+            if (snapshot.page.hasMore && snapshot.offset + NativeDesktopBackend.HISTORY_PAGE_SIZE <= 100_000)
+                appearance.action(dialogueBody, "下一页", false,
+                    () -> chooseDialogue(snapshot.offset + NativeDesktopBackend.HISTORY_PAGE_SIZE));
+        }
+        if (snapshot.offset > 0) appearance.action(dialogueBody, "上一页", false,
+            () -> chooseDialogue(snapshot.offset - NativeDesktopBackend.HISTORY_PAGE_SIZE));
+    }
+
     void update(String text, boolean canSend, String status) {
         if (closed) return;
+        if (dialogueOffset >= 0) {
+            canSend = false;
+            status = "切回完整终端才能输入或审批";
+        }
         if (!output.getText().toString().equals(text)) {
             output.setText(text);
             scheduleScroll(viewport.nextLayout());
@@ -216,7 +492,31 @@ final class TerminalControlPanel extends LinearLayout {
         if (!uncertain && !pending && (active != canSend || !canSend)
             && !status.contentEquals(feedback.getText())) feedback.setText(status);
         active = canSend && !uncertain;
+        updateConnectionBadge();
         updateEnabled();
+    }
+
+    private void updateConnectionBadge() {
+        connection.setText(active || currentDialogue != null ? "● 已连接" : "连接中");
+        connection.setTextColor(active || currentDialogue != null ? (darkPalette ? 0xff88dfbe : 0xff176748)
+            : (darkPalette ? 0xffaebed5 : 0xff4b607c));
+    }
+
+    private void pasteIntoDraft() {
+        if (closed || pending || uncertain) return;
+        android.content.ClipboardManager manager = getContext().getSystemService(android.content.ClipboardManager.class);
+        android.content.ClipData data;
+        try { data = manager == null ? null : manager.getPrimaryClip(); }
+        catch (SecurityException restricted) { return; }
+        CharSequence content = data == null || data.getItemCount() == 0 ? null : data.getItemAt(0).getText();
+        if (content == null || content.length() == 0) return;
+        if (content.length() > 2048 || content.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 2048) {
+            feedback.setText("剪贴板文字太长，请分段粘贴。");
+            return;
+        }
+        int start = Math.max(0, draft.getSelectionStart()), end = Math.max(0, draft.getSelectionEnd());
+        draft.getText().replace(Math.min(start, end), Math.max(start, end), content.toString());
+        draft.requestFocus();
     }
 
     private void scheduleScroll(long exactLayout) {
@@ -268,6 +568,8 @@ final class TerminalControlPanel extends LinearLayout {
         active = false;
         pending = false;
         output.setText("");
+        currentDialogue = null;
+        dialogueBody.removeAllViews();
         jumpToLatest.setEnabled(false);
         draft.getText().clear();
         layoutKeyShelf();

@@ -9,6 +9,49 @@ impl Drop for Cleanup {
     }
 }
 
+#[cfg(feature = "remote-observer")]
+#[test]
+fn workbench_launch_rejects_raw_arguments_and_revoked_device_before_binding_output() {
+    let transports = Arc::new(TerminalTransports::new());
+    let supervisor = Arc::new(NativeRunSupervisor::new(transports.clone()));
+    let fixture = Fixture::with_runtime_environment("hold", supervisor, transports, true);
+    let runtime = Arc::new(NativeRuntime::with_owned_components_for_test(
+        fixture.service.clone(),
+        fixture.transports.clone(),
+        fixture.supervisor.clone(),
+    ));
+    let _cleanup = Cleanup(runtime.clone());
+    let mut request = fixture.request.clone();
+    request.action = crate::cli::types::LaunchAction::New;
+    request.extra_args = vec!["--skip-permissions".into()];
+    let err = fixture
+        .service
+        .start_workbench_managed(
+            &fixture.caller,
+            &request,
+            |_| panic!("arguments must be rejected before binding output"),
+            runtime.owned_job_slot_for_test(),
+            &|| panic!("argument rejection precedes device state"),
+        )
+        .err()
+        .expect("untrusted extra arguments did not fail closed");
+    assert_eq!(err.code, "REMOTE_LAUNCH_NOT_ALLOWED");
+
+    request.extra_args.clear();
+    let err = fixture
+        .service
+        .start_workbench_managed(
+            &fixture.caller,
+            &request,
+            |_| panic!("revoked device cannot bind output"),
+            runtime.owned_job_slot_for_test(),
+            &|| Err(crate::cli::profiles::error("REMOTE_TEST_REVOKED")),
+        )
+        .err()
+        .expect("revoked device did not fail closed");
+    assert_eq!(err.code, "REMOTE_TEST_REVOKED");
+}
+
 #[test]
 #[allow(non_snake_case)]
 fn OwnedStopSpawn_FailureRetainsOriginalPtyAfterNaturalWaiterHandoff_009() {

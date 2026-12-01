@@ -45,7 +45,7 @@ import { projectBasename } from '@/utils/displayName'
 import { mapSafeUserError } from '@/utils/userError'
 import { sameProjectPath } from '@/utils/path'
 import { SESSION_HISTORY_WARNING_VISIBLE } from '@/utils/workspaceSourceWarnings'
-import { onMenuSettings, onMenuShortcuts, onConfigFontSize, onOpenDirectory, onTerminalRestart } from '@/api/tauri'
+import { nativeObserverSetup, onMenuSettings, onMenuShortcuts, onConfigFontSize, onOpenDirectory, onTerminalRestart } from '@/api/tauri'
 import type { NewSessionRequest, SessionMenuAction, UnifiedProjectIdentity } from '@/types/unifiedSession'
 
 const SettingsView = defineAsyncComponent(() => import('@/components/settings/SettingsView.vue'))
@@ -245,7 +245,22 @@ function retain(registration: Promise<() => void>) {
     else unlisteners.push(unlisten)
   }).catch(() => { /* A missing OS menu bridge must not block application navigation. */ })
 }
+let mobileRecoveryTimer: number | undefined
+async function restorePairedMobile(attempt = 0) {
+  if (disposed) return
+  const delays = [2_000, 15_000, 60_000] as const
+  try {
+    await nativeObserverSetup({ action: 'resume' })
+  } catch {
+    if (!disposed && attempt < delays.length) {
+      mobileRecoveryTimer = window.setTimeout(() => {
+        void restorePairedMobile(attempt + 1)
+      }, delays[attempt])
+    }
+  }
+}
 onMounted(() => {
+  void restorePairedMobile()
   void loadPreferences()
   void management.refresh()
   // Runtime bootstrap reads each source independently; no implicit CLI launch.
@@ -266,6 +281,7 @@ onMounted(() => {
 })
 onUnmounted(() => {
   disposed = true
+  window.clearTimeout(mobileRecoveryTimer)
   resources.setActive(false)
   unlisteners.splice(0).forEach(unlisten => unlisten())
 })

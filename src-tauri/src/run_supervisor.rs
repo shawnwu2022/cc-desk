@@ -3997,6 +3997,12 @@ impl NativeRunAdmission {
     }
 
     #[cfg(all(windows, feature = "remote-observer"))]
+    pub(crate) fn admitted_run_key(&self) -> Result<RunKey, SafeError> {
+        self.validate()?;
+        Ok(self.pin.run.clone())
+    }
+
+    #[cfg(all(windows, feature = "remote-observer"))]
     pub(crate) fn observer_admission_copy(&self) -> Result<Self, SafeError> {
         self.scope()?;
         Ok(Self {

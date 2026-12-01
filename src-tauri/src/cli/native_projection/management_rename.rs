@@ -187,6 +187,11 @@ impl ProjectionService {
         claude_archive_changed: impl FnOnce(),
         close: impl FnOnce(&LaunchStatus, RenameFence) -> Result<(), SafeError>,
         reconnect: impl FnOnce(&LaunchStatus, RenameFence) -> Result<(), SafeError>,
+        resume: impl FnOnce(
+            &LaunchStatus,
+            crate::cli::types::LaunchRequest,
+            RenameFence,
+        ) -> Result<(), SafeError>,
     ) -> Result<(), SafeError> {
         // Re-observe the same admitted source before consuming the capability.
         let (scope, fresh) = self.resolve_remote_rename(
@@ -236,7 +241,82 @@ impl ProjectionService {
         });
         match action {
             ManagementAction::Close => close(&fresh.run, fence)?,
-            ManagementAction::Reconnect => reconnect(&fresh.run, fence)?,
+            ManagementAction::Resume => {
+                use crate::cli::types::{LaunchAction, LaunchRequest};
+                let native_id = match &fresh.native {
+                    CatalogueNativeId::Codex(id) | CatalogueNativeId::Claude(id) => id.to_string(),
+                    CatalogueNativeId::Opencode(id) => id.clone(),
+                };
+                let source = fresh.source.clone();
+                let session = fresh.session_key.clone();
+                let proof = self
+                    .registry
+                    .authorize_rename(&owner(caller), &source, &session)?;
+                if proof.archived || proof.native_id != native_id {
+                    return Err(denied());
+                }
+                let cwd = proof.cwd.clone();
+                let project = fresh.project.clone();
+                let root_key = fresh.project_root.clone();
+                let service = self.clone();
+                let owner = owner(caller);
+                let expected_id = native_id.clone();
+                let check = Arc::new(move || {
+                    use super::super::scoped_fs::Root;
+                    fence()?;
+                    let document = service.launch.repository().read()?;
+                    let registered = document
+                        .registered_projects
+                        .get(&project)
+                        .ok_or_else(denied)?;
+                    if registered.host_id != "local"
+                        || matches!(registered.hidden, crate::cli::profiles::Override::Set(true))
+                    {
+                        return Err(denied());
+                    }
+                    let (root, _) = admit_project(registered)?;
+                    let latest = service
+                        .registry
+                        .authorize_rename(&owner, &source, &session)?;
+                    if latest.archived
+                        || latest.native_id != expected_id
+                        || latest.cwd != proof.cwd
+                        || root.key() != root_key
+                        || Root::open(std::path::Path::new(&latest.cwd))
+                            .map_err(error)?
+                            .key()
+                            != root_key
+                    {
+                        return Err(denied());
+                    }
+                    root.current().map_err(error)?;
+                    fence()
+                });
+                check()?;
+                resume(
+                    &fresh.run,
+                    LaunchRequest {
+                        request_id: uuid::Uuid::new_v4().to_string(),
+                        tab_id: uuid::Uuid::new_v4().to_string(),
+                        run_id: uuid::Uuid::new_v4().to_string(),
+                        generation: 1,
+                        profile_id: fresh.source.profile_id.clone(),
+                        expected_profile_revision: fresh.source.profile_revision,
+                        cli: fresh.source.cli,
+                        launch_cwd: cwd,
+                        action: LaunchAction::ResumeId {
+                            native_session_id: native_id,
+                        },
+                        extra_args: Vec::new(),
+                        cols: 100,
+                        rows: 30,
+                    },
+                    check,
+                )?;
+            }
+            ManagementAction::Reconnect | ManagementAction::Control => {
+                reconnect(&fresh.run, fence)?
+            }
             ManagementAction::Rename { title } => {
                 self.rename_observed_guarded(
                     caller,
@@ -417,6 +497,8 @@ impl ProjectionService {
                 | ManagementAction::Restore
                 | ManagementAction::Close
                 | ManagementAction::Reconnect
+                | ManagementAction::Control
+                | ManagementAction::Resume
         ) {
             return Err(denied());
         }
@@ -471,12 +553,12 @@ impl ProjectionService {
         check()?;
         use crate::cli::run_registry::LaunchPhase;
         match action {
-            ManagementAction::Close | ManagementAction::Reconnect
+            ManagementAction::Close | ManagementAction::Reconnect | ManagementAction::Control
                 if run.phase != LaunchPhase::Running =>
             {
                 return Err(denied())
             }
-            ManagementAction::Archive | ManagementAction::Restore
+            ManagementAction::Archive | ManagementAction::Restore | ManagementAction::Resume
                 if run.phase != LaunchPhase::Exited =>
             {
                 return Err(denied())
@@ -581,9 +663,11 @@ fn supports_metadata_action(
     action: &ManagementAction,
 ) -> bool {
     match action {
-        ManagementAction::Rename { .. } | ManagementAction::Close | ManagementAction::Reconnect => {
-            state == ArchiveEvidence::NotArchived
-        }
+        ManagementAction::Rename { .. }
+        | ManagementAction::Close
+        | ManagementAction::Reconnect
+        | ManagementAction::Control
+        | ManagementAction::Resume => state == ArchiveEvidence::NotArchived,
         ManagementAction::Archive => {
             matches!(cli, CliKind::Opencode | CliKind::Codex | CliKind::Claude)
                 && state == ArchiveEvidence::NotArchived
@@ -595,7 +679,7 @@ fn supports_metadata_action(
     }
 }
 
-fn native_identity(source: &SourceRef, id: &str) -> Result<CatalogueNativeId, SafeError> {
+pub(super) fn native_identity(source: &SourceRef, id: &str) -> Result<CatalogueNativeId, SafeError> {
     match source.cli {
         CliKind::Codex => uuid::Uuid::parse_str(id)
             .map(CatalogueNativeId::Codex)

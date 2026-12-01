@@ -62,6 +62,7 @@ impl Drop for CancelOnDrop {
     }
 }
 enum Expected {
+    Dialogue(String, u32),
     LeaseState(String),
     LeaseRenew(String, String, String, String),
     Cursor(String),
@@ -82,6 +83,7 @@ fn expected(bytes: &[u8]) -> Result<Expected, DataError> {
         )),
         Ok(_) => Err(DataError::Codec),
         Err(_) => match wire::decode(bytes).map_err(|_| DataError::Codec)? {
+            wire::Message::DialogueRead { request, offset, .. } => Ok(Expected::Dialogue(request, offset)),
             wire::Message::LeaseState { request, .. } => Ok(Expected::LeaseState(request)),
             wire::Message::LeaseRenew {
                 request,
@@ -116,6 +118,7 @@ fn expected(bytes: &[u8]) -> Result<Expected, DataError> {
 impl Expected {
     fn matches(&self, reply: &wire::Message) -> bool {
         match (self, reply) {
+            (Self::Dialogue(a, b), wire::Message::DialoguePage { request, offset, .. }) => a == request && b == offset,
             (Self::LeaseState(a), wire::Message::LeaseStateReply { request, .. }) => a == request,
             (
                 Self::LeaseRenew(a, b, c, d),

@@ -17,6 +17,7 @@ export interface ApprovedDevice extends PairingIdentity {
   /** Only the original live owner may report an active share. */
   readonly sharing: 'none' | 'offered' | 'active' | 'controlling' | 'unknown' | 'reconnecting'
   readonly revocationPending?: boolean
+  readonly fullAccessRecorded?: boolean
 }
 export interface PairingScopeChoice {
   /** Opaque and current only; native owner revalidates the exact original run. */
@@ -37,6 +38,7 @@ export interface PairingSnapshot {
   readonly devices: readonly ApprovedDevice[]
   readonly ordinaryShareUnavailable?: boolean
   readonly setupExpired?: boolean
+  readonly fullAccessPairing?: boolean
 }
 
 /** Only an authenticated native Host bridge may provide this handle. All
@@ -49,9 +51,12 @@ export interface VerifiedPairing {
   create(minutes: InviteMinutes): Promise<PairingSnapshot>
   cancel(inviteId: string): Promise<PairingSnapshot>
   approve(request: PendingPairing, scopeChoiceId: string | null, shareOrdinary?: boolean): Promise<PairingSnapshot>
+  approveFullAccess?(request: PendingPairing): Promise<PairingSnapshot>
+  upgradeFullAccess?(device: ApprovedDevice): Promise<PairingSnapshot>
   reject(request: PendingPairing): Promise<PairingSnapshot>
   share?(device: ApprovedDevice, targets: readonly ShareTarget[]): Promise<PairingSnapshot>
   startOrdinaryCatalogueRead?(device: ApprovedDevice): Promise<PairingSnapshot>
+  startWorkspaceRead?(device: ApprovedDevice): Promise<PairingSnapshot>
   startManagement?(device: ApprovedDevice): Promise<PairingSnapshot>
   shareCatalogue?(device: ApprovedDevice, scope: import('@/types/nativeProjection').ScopeTarget, mode?: 'archived'): Promise<PairingSnapshot>
   stopSharing?(): Promise<PairingSnapshot>

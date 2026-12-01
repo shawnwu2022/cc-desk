@@ -56,7 +56,7 @@ impl Root {
         }
         budget.checkpoint()?;
         self.current()?;
-        budget.history_metadata_incomplete |= result.1;
+        budget.retain_optional_display_sampling(result.1);
         Ok(Some(result))
     }
 }

@@ -31,9 +31,33 @@ pub struct PendingInput {
     pub proof: Option<String>,
 }
 
+pub const MAX_DIALOGUE_LINES: usize = 32;
+pub const MAX_DIALOGUE_TEXT: usize = 200;
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DialogueLine {
+    pub assistant: bool,
+    pub text: String,
+    pub truncated: bool,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "message", deny_unknown_fields, rename_all_fields = "camelCase")]
 pub enum Message {
+    DialogueRead {
+        profile: u16,
+        request: String,
+        offset: u32,
+    },
+    DialoguePage {
+        profile: u16,
+        request: String,
+        offset: u32,
+        #[serde(deserialize_with = "required_nullable")]
+        lines: Option<Vec<DialogueLine>>,
+        has_more: bool,
+    },
     LeaseState {
         profile: u16,
         request: String,
@@ -168,6 +192,20 @@ fn identity(operation: &str, sequence: &str) -> bool {
 impl Message {
     fn valid(&self) -> bool {
         match self {
+            Self::DialogueRead { profile, request, offset } => {
+                *profile == 1 && counter(request) && *offset <= 100_000 && *offset % 32 == 0
+            }
+            Self::DialoguePage { profile, request, offset, lines, has_more } => {
+                *profile == 1 && counter(request) && *offset <= 100_000 && *offset % 32 == 0
+                    && match lines {
+                        None => !has_more,
+                        Some(lines) => lines.len() <= MAX_DIALOGUE_LINES && lines.iter().all(|line| {
+                            line.text.len() <= MAX_DIALOGUE_TEXT && !line.text.chars().any(|c| {
+                                c.is_control() && !matches!(c, '\n' | '\t')
+                            })
+                        }),
+                    }
+            }
             Self::LeaseState { profile, request } => *profile == 1 && counter(request),
             Self::LeaseStateReply {
                 profile,
@@ -372,4 +410,25 @@ pub fn decode(bytes: &[u8]) -> Result<Message, Error> {
         return Err(Error);
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod dialogue_tests {
+    use super::*;
+
+    #[test]
+    fn exact_dialogue_page_is_typed_bounded_and_distinct_from_input() {
+        let request = Message::DialogueRead { profile: 1, request: "9".into(), offset: 32 };
+        assert_eq!(decode(&encode(&request).unwrap()).unwrap(), request);
+        let result = Message::DialoguePage {
+            profile: 1, request: "9".into(), offset: 32,
+            lines: Some(vec![DialogueLine { assistant: true, text: "你好".into(), truncated: false }]),
+            has_more: false,
+        };
+        assert_eq!(decode(&encode(&result).unwrap()).unwrap(), result);
+        assert!(decode(br#"{"message":"DialogueRead","profile":1,"request":"9","offset":1}"#).is_err());
+        assert!(decode(br#"{"message":"DialogueRead","profile":1,"request":"9","offset":0,"session":"not-a-selector"}"#).is_err());
+        assert!(decode(br#"{"message":"DialoguePage","profile":1,"request":"9","offset":0,"lines":null,"hasMore":true}"#).is_err());
+        assert!(decode(br#"{"message":"DialoguePage","profile":1,"request":"9","offset":0,"lines":[{"assistant":true,"text":"text","truncated":false,"approval":"allowed"}],"hasMore":false}"#).is_err());
+    }
 }

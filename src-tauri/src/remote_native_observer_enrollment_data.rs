@@ -110,6 +110,7 @@ fn NativeController_ExactRoleAndOriginalLifetime_001() {
 pub(crate) struct Controller {
     pub(crate) owner: Arc<crate::remote_host::RemoteHostService>,
     pub(crate) runtime: Arc<crate::cli::native_runtime::NativeRuntime>,
+    pub(crate) dialogue: Option<crate::remote_host::DialogueReader>,
 }
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn start(
@@ -121,8 +122,12 @@ pub(crate) fn start(
     controller: Option<Controller>,
     end: Instant,
     rendezvous_end: Instant,
+    current_device: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 ) -> Result<Active> {
-    if phone.state != super::store::State::Confirmed || Instant::now() >= end {
+    if phone.state != super::store::State::Confirmed
+        || Instant::now() >= end
+        || current_device.as_ref().is_some_and(|check| !check())
+    {
         return Err(Error::Authority);
     }
     let exact = original.scope().map_err(|_| Error::Authority)?;
@@ -187,7 +192,8 @@ pub(crate) fn start(
                 let clock_live=live.clone();
                 let clock_cancel=cancelled.clone();
                 let clock=Arc::new(move || -> std::result::Result<u64,security::GrantError> {
-                    if !lease_current(&clock_live,&clock_cancel) || !run_current() { return Err(security::GrantError::Revoked); }
+                    if !lease_current(&clock_live,&clock_cancel) || !run_current()
+                        || current_device.as_ref().is_some_and(|check| !check()) { return Err(security::GrantError::Revoked); }
                     now.elapsed().as_millis().try_into().map_err(|_|security::GrantError::Clock)
                 });
                 let mut gate=security::GrantGate::for_binding(management.context(),issuer,principal,clock).map_err(|_|ControlFailure::Locked)?;
@@ -205,7 +211,7 @@ pub(crate) fn start(
                         || channel.authority().check().is_err() {
                         channel.authority().request_close(); return Err(ControlFailure::Locked);
                     }
-                    controller.owner.adopt_admitted(original,channel.clone(),&controller.runtime).map_err(|_|ControlFailure::Locked)?;
+                    controller.owner.adopt_with_dialogue(original,channel.clone(),&controller.runtime,controller.dialogue).map_err(|_|ControlFailure::Locked)?;
                     while !live.is_invalid() && channel.authority().check().is_ok() {
                         if channel.installed_fence().is_ok() {install_status.store(true,Ordering::Release); break;}
                         tokio::select!{_ = cancelled.cancelled()=>break, _=tokio::time::sleep(Duration::from_millis(25))=>{}}

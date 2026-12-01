@@ -8,7 +8,7 @@ use super::{
     decode,
     owner::{DeviceTarget, Operation, OwnerService, Pending, Snapshot},
     setup::{OperatorHostProfileInput, PublicRegistrationMetadata, TrustedHostProfile},
-    HostEpochs,
+    HostEpochs, PairingChoice,
 };
 use crate::cli::{native_runtime::NativeRuntime, profiles::error, types::SafeError};
 use cc_desk_remote_record::appbind::CanonicalOrigin;
@@ -69,6 +69,14 @@ enum Action {
         #[serde(default)]
         share_ordinary: bool,
     },
+    ApproveFullAccess {
+        ticket: String,
+        target: Pending,
+    },
+    UpgradeFullAccess {
+        ticket: String,
+        target: DeviceTarget,
+    },
     Revoke {
         ticket: String,
         target: DeviceTarget,
@@ -85,6 +93,10 @@ enum Action {
         mode: Option<cc_desk_remote_security::session_catalogue::ListMode>,
     },
     StartOrdinaryCatalogueRead {
+        ticket: String,
+        target: DeviceTarget,
+    },
+    StartWorkspaceRead {
         ticket: String,
         target: DeviceTarget,
     },
@@ -148,7 +160,7 @@ struct FileProfile {
 
 fn configured_profile(
     dir: PathBuf,
-    endpoint: &str,
+    endpoint: Option<&str>,
 ) -> Result<Option<(Arc<TrustedHostProfile>, Option<SocketAddr>)>, SafeError> {
     let missing = || error("REMOTE_PAIRING_SETUP_REQUIRED");
     let load = || -> Result<Option<(Arc<TrustedHostProfile>, Option<SocketAddr>)>, SafeError> {
@@ -159,6 +171,11 @@ fn configured_profile(
         let bytes = if let Some(stored) = stored {
             stored
         } else {
+            // Cold recovery accepts only the previously provisioned sealed
+            // profile. Legacy files still require an interactive Verify.
+            if endpoint.is_none() {
+                return Ok(None);
+            }
             let meta = match fs::symlink_metadata(&path) {
                 Ok(meta) => meta,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -192,6 +209,9 @@ fn configured_profile(
         {
             return Err(missing());
         }
+        let configured_endpoint = endpoint
+            .unwrap_or(selected.relay_origin.as_str())
+            .to_owned();
         let input = OperatorHostProfileInput {
             profile_id: decode(&selected.profile_id).map_err(|_| missing())?,
             revision: selected.profile_revision,
@@ -208,7 +228,8 @@ fn configured_profile(
                 issuer: selected.issuer_epoch,
             },
         };
-        let profile = TrustedHostProfile::from_operator(input, endpoint).map_err(|_| missing())?;
+        let profile = TrustedHostProfile::from_operator(input, &configured_endpoint)
+            .map_err(|_| missing())?;
         Ok(Some((Arc::new(profile), selected.socket_address)))
     };
     load()
@@ -233,7 +254,42 @@ pub(crate) async fn remote_native_observer_setup(
     let action = match action {
         Action::Available => return Ok(Reply::Available),
         Action::Resume => {
-            let (ticket, endpoint, snapshot) = owner_service.resume(&caller, &binding).await?;
+            if owner_service.needs_cold_recovery() {
+                let dir = app
+                    .path()
+                    .app_config_dir()
+                    .map_err(|_| error("REMOTE_PAIRING_SETUP_REQUIRED"))?;
+                let read_dir = dir.clone();
+                let configured =
+                    tokio::task::spawn_blocking(move || configured_profile(read_dir, None))
+                        .await
+                        .map_err(|_| error("REMOTE_PAIRING_SETUP_REQUIRED"))??;
+                let Some((profile, address)) = configured else {
+                    return Ok(Reply::ProfileRequired);
+                };
+                binding.check_admitted(&caller)?;
+                let address = match address {
+                    Some(address) => address,
+                    None => provisioning::resolve(profile.endpoint()).await?,
+                };
+                if !owner_service
+                    .recover_cold(
+                        &binding,
+                        caller.clone(),
+                        profile,
+                        address,
+                        dir,
+                        runtime.inner().clone(),
+                        host_service.inner().clone(),
+                        &window,
+                    )
+                    .await?
+                {
+                    return Ok(Reply::ProfileRequired);
+                }
+            }
+            let (ticket, endpoint, snapshot) =
+                owner_service.resume(&caller, &binding, &window).await?;
             return Ok(Reply::Resumed {
                 ticket,
                 endpoint,
@@ -243,7 +299,7 @@ pub(crate) async fn remote_native_observer_setup(
         Action::Current { ticket } => {
             let owner = owner_service.get_for_retirement(&ticket, &caller, &binding)?;
             return owner
-                .current()
+                .current_and_restore_workbench(&window)
                 .await
                 .map(|snapshot| Reply::Snapshot { snapshot });
         }
@@ -296,7 +352,19 @@ pub(crate) async fn remote_native_observer_setup(
                 &binding,
                 app,
                 &window,
-                Operation::Approve(target, share_ordinary),
+                Operation::Approve(target, PairingChoice::ReadOnly { share_ordinary }),
+            )
+            .await;
+        }
+        Action::ApproveFullAccess { ticket, target } => {
+            return run_owner(
+                &owner_service,
+                &ticket,
+                &caller,
+                &binding,
+                app,
+                &window,
+                Operation::Approve(target, PairingChoice::FullAccess),
             )
             .await;
         }
@@ -351,6 +419,13 @@ pub(crate) async fn remote_native_observer_setup(
                 .await
                 .map(|snapshot| Reply::Snapshot { snapshot });
         }
+        Action::StartWorkspaceRead { ticket, target } => {
+            let owner = owner_service.get(&ticket, &caller, &binding)?;
+            return owner
+                .start_workspace_read(target, app, &window)
+                .await
+                .map(|snapshot| Reply::Snapshot { snapshot });
+        }
         Action::StartManagement { ticket, target } => {
             let owner = owner_service.get(&ticket, &caller, &binding)?;
             return owner
@@ -362,6 +437,13 @@ pub(crate) async fn remote_native_observer_setup(
             let owner = owner_service.get_for_retirement(&ticket, &caller, &binding)?;
             return owner
                 .stop_sharing()
+                .await
+                .map(|snapshot| Reply::Snapshot { snapshot });
+        }
+        Action::UpgradeFullAccess { ticket, target } => {
+            let owner = owner_service.get(&ticket, &caller, &binding)?;
+            return owner
+                .upgrade_existing(target, app, &window)
                 .await
                 .map(|snapshot| Reply::Snapshot { snapshot });
         }
@@ -391,7 +473,7 @@ pub(crate) async fn remote_native_observer_setup(
         return provisioning::provision(app, &window, binding, caller, dir, &endpoint).await;
     }
     let install_dir = dir.clone();
-    let selected = tokio::task::spawn_blocking(move || configured_profile(dir, &endpoint))
+    let selected = tokio::task::spawn_blocking(move || configured_profile(dir, Some(&endpoint)))
         .await
         .map_err(|_| error("REMOTE_PAIRING_SETUP_REQUIRED"))?;
     let (profile, address) = match selected {

@@ -51,7 +51,7 @@ pub(crate) struct LaunchStatus {
 }
 
 #[cfg(all(windows, feature = "remote-observer"))]
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum CatalogueNativeId {
     Codex(uuid::Uuid),
     Opencode(String),
@@ -63,6 +63,7 @@ struct VerifiedCatalogueRun {
     native: CatalogueNativeId,
     project: Option<String>,
     status: LaunchStatus,
+    resumed_from: Option<RunKey>,
 }
 
 #[cfg(all(windows, feature = "remote-observer"))]
@@ -71,12 +72,66 @@ fn unique_management_run(
     native: &CatalogueNativeId,
     project: &str,
 ) -> Option<LaunchStatus> {
-    let mut exact = runs.into_iter().filter(|run| &run.native == native);
-    let run = exact.next()?;
-    if run.project.as_deref() != Some(project) || exact.next().is_some() {
+    let exact = runs
+        .into_iter()
+        .filter(|run| &run.native == native)
+        .collect::<Vec<_>>();
+    let current = lineage_head(&exact)?;
+    (current.project.as_deref() == Some(project)).then(|| current.status.clone())
+}
+
+#[cfg(all(windows, feature = "remote-observer"))]
+fn lineage_head(exact: &[VerifiedCatalogueRun]) -> Option<&VerifiedCatalogueRun> {
+    if exact.len() == 1 {
+        return exact.first();
+    }
+    let same_project = exact.first()?.project.as_ref()?;
+    if exact
+        .iter()
+        .any(|run| run.project.as_ref() != Some(same_project))
+    {
         return None;
     }
-    Some(run.status)
+    // Ignore a retired predecessor only when native evidence independently
+    // identifies both ends and the desktop recorded an exact resume edge.
+    let mut leaves = exact.iter().filter(|candidate| {
+        !exact
+            .iter()
+            .any(|other| other.resumed_from.as_ref() == Some(&candidate.status.run))
+    });
+    let head = leaves.next()?;
+    if leaves.next().is_some() {
+        return None;
+    }
+    let mut current = head;
+    let mut remaining = exact.len() - 1;
+    while let Some(parent) = current
+        .resumed_from
+        .as_ref()
+        .and_then(|key| exact.iter().find(|item| &item.status.run == key))
+    {
+        if parent.status.phase != LaunchPhase::Exited || remaining == 0 {
+            return None;
+        }
+        remaining -= 1;
+        current = parent;
+    }
+    (remaining == 0).then_some(head)
+}
+
+#[cfg(all(windows, feature = "remote-observer"))]
+fn canonical_catalogue(runs: Vec<VerifiedCatalogueRun>) -> Vec<VerifiedCatalogueRun> {
+    let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for run in runs {
+        groups.entry(run.native.clone()).or_default().push(run);
+    }
+    groups
+        .into_values()
+        .filter_map(|group| {
+            let key = lineage_head(&group)?.status.run.clone();
+            group.into_iter().find(|row| row.status.run == key)
+        })
+        .collect()
 }
 
 #[cfg(all(test, windows, feature = "remote-observer"))]
@@ -87,6 +142,7 @@ mod management_target_tests {
         VerifiedCatalogueRun {
             native: CatalogueNativeId::Opencode(id.into()),
             project: project.map(str::to_owned),
+            resumed_from: None,
             status: LaunchStatus {
                 instance_id: "instance".into(),
                 request_id: format!("request-{generation}"),
@@ -117,6 +173,36 @@ mod management_target_tests {
         assert_eq!(selected.run.run_id, "run-3");
         assert_eq!(selected.request_id, "request-3");
         assert_eq!(selected.phase, LaunchPhase::Running);
+    }
+
+    #[test]
+    fn workbench_resume_lineage_prefers_only_the_verified_successor() {
+        let id = CatalogueNativeId::Opencode("same".into());
+        let mut old = candidate("same", Some("project"), 1);
+        old.status.phase = LaunchPhase::Exited;
+        let mut first = candidate("same", Some("project"), 2);
+        first.status.phase = LaunchPhase::Exited;
+        first.resumed_from = Some(old.status.run.clone());
+        let mut newest = candidate("same", Some("project"), 3);
+        newest.resumed_from = Some(first.status.run.clone());
+        assert_eq!(
+            unique_management_run([first, newest, old], &id, "project")
+                .unwrap()
+                .run
+                .generation,
+            3
+        );
+        let live = candidate("same", Some("project"), 1);
+        let mut second = candidate("same", Some("project"), 2);
+        second.resumed_from = Some(live.status.run.clone());
+        assert!(unique_management_run([second, live], &id, "project").is_none());
+        let mut root = candidate("same", Some("project"), 1);
+        root.status.phase = LaunchPhase::Exited;
+        let mut a = candidate("same", Some("project"), 2);
+        let mut b = candidate("same", Some("project"), 3);
+        a.resumed_from = Some(root.status.run.clone());
+        b.resumed_from = Some(root.status.run.clone());
+        assert!(unique_management_run([root, a, b], &id, "project").is_none());
     }
 
     #[test]
@@ -168,6 +254,10 @@ struct Record<R> {
     catalogue_opencode: Option<Arc<super::launch_service::OpencodeCatalogueIdentity>>,
     #[cfg(all(windows, feature = "remote-observer"))]
     catalogue_claude: Option<Arc<super::launch_service::ClaudeCatalogueIdentity>>,
+    #[cfg(all(windows, feature = "remote-observer"))]
+    resumed_from: Option<RunKey>,
+    #[cfg(all(windows, feature = "remote-observer"))]
+    resume_successor: Option<RunKey>,
     in_flight: bool,
     retired: bool,
     eviction_ready: bool,
@@ -439,6 +529,10 @@ impl<R> RunRegistry<R> {
                 catalogue_opencode: None,
                 #[cfg(all(windows, feature = "remote-observer"))]
                 catalogue_claude: None,
+                #[cfg(all(windows, feature = "remote-observer"))]
+                resumed_from: None,
+                #[cfg(all(windows, feature = "remote-observer"))]
+                resume_successor: None,
                 in_flight: true,
                 retired: false,
                 eviction_ready: false,
@@ -749,7 +843,7 @@ impl<R> RunRegistry<R> {
             let Some(id) = identity.catalogue_primary() else {
                 continue;
             };
-            {
+            let resumed_from = {
                 let state = self.state.lock();
                 let Ok(current) = self.checked_run_record(&state, caller, &status.run) else {
                     continue;
@@ -767,7 +861,8 @@ impl<R> RunRegistry<R> {
                 {
                     continue;
                 }
-            }
+                current.resumed_from.clone()
+            };
             if identity.catalogue_primary() != Some(id) {
                 continue;
             }
@@ -778,6 +873,7 @@ impl<R> RunRegistry<R> {
                     .as_ref()
                     .map(|project| project.key().to_owned()),
                 status,
+                resumed_from,
             });
         }
         self.check_caller(caller)?;
@@ -871,6 +967,7 @@ impl<R> RunRegistry<R> {
                 native: CatalogueNativeId::Opencode(identity.native_session_id.clone()),
                 project: Some(project_key.to_owned()),
                 status,
+                resumed_from: current.resumed_from.clone(),
             });
         }
         self.check_caller(caller)?;
@@ -965,6 +1062,7 @@ impl<R> RunRegistry<R> {
                 native: CatalogueNativeId::Claude(id),
                 project: Some(project_key.to_owned()),
                 status,
+                resumed_from: current.resumed_from.clone(),
             });
         }
         self.check_caller(caller)?;
@@ -980,14 +1078,15 @@ impl<R> RunRegistry<R> {
         revision: WireU64,
         root: &str,
     ) -> Result<Vec<(uuid::Uuid, LaunchPhase)>, SafeError> {
-        Ok(self
-            .codex_catalogue_runs(caller, profile, revision, root)?
-            .into_iter()
-            .filter_map(|row| match row.native {
-                CatalogueNativeId::Codex(id) => Some((id, row.status.phase)),
-                _ => None,
-            })
-            .collect())
+        Ok(
+            canonical_catalogue(self.codex_catalogue_runs(caller, profile, revision, root)?)
+                .into_iter()
+                .filter_map(|row| match row.native {
+                    CatalogueNativeId::Codex(id) => Some((id, row.status.phase)),
+                    _ => None,
+                })
+                .collect(),
+        )
     }
 
     #[cfg(all(windows, feature = "remote-observer"))]
@@ -998,14 +1097,15 @@ impl<R> RunRegistry<R> {
         revision: WireU64,
         root: &str,
     ) -> Result<Vec<(String, String, LaunchPhase)>, SafeError> {
-        Ok(self
-            .opencode_catalogue_runs(caller, profile, revision, root)?
-            .into_iter()
-            .filter_map(|row| match row.native {
-                CatalogueNativeId::Opencode(id) => Some((id, row.project?, row.status.phase)),
-                _ => None,
-            })
-            .collect())
+        Ok(
+            canonical_catalogue(self.opencode_catalogue_runs(caller, profile, revision, root)?)
+                .into_iter()
+                .filter_map(|row| match row.native {
+                    CatalogueNativeId::Opencode(id) => Some((id, row.project?, row.status.phase)),
+                    _ => None,
+                })
+                .collect(),
+        )
     }
 
     #[cfg(all(windows, feature = "remote-observer"))]
@@ -1016,14 +1116,110 @@ impl<R> RunRegistry<R> {
         revision: WireU64,
         root: &str,
     ) -> Result<Vec<(uuid::Uuid, String, LaunchPhase)>, SafeError> {
-        Ok(self
-            .claude_catalogue_runs(caller, profile, revision, root)?
-            .into_iter()
-            .filter_map(|row| match row.native {
-                CatalogueNativeId::Claude(id) => Some((id, row.project?, row.status.phase)),
-                _ => None,
-            })
-            .collect())
+        Ok(
+            canonical_catalogue(self.claude_catalogue_runs(caller, profile, revision, root)?)
+                .into_iter()
+                .filter_map(|row| match row.native {
+                    CatalogueNativeId::Claude(id) => Some((id, row.project?, row.status.phase)),
+                    _ => None,
+                })
+                .collect(),
+        )
+    }
+
+    /// Reserve precisely one successor for an original, terminal-retired run.
+    /// Unknown provider starts intentionally hold the reservation.
+    #[cfg(all(windows, feature = "remote-observer"))]
+    pub(crate) fn claim_workbench_resume(
+        &self,
+        caller: &CallerIdentity,
+        original: &LaunchStatus,
+        next: &RunKey,
+    ) -> Result<(), SafeError> {
+        let denied = || error("REMOTE_MANAGEMENT_TARGET_UNAVAILABLE");
+        let mut state = self.state.lock();
+        let record = self.checked_run_record(&state, caller, &original.run)?;
+        if &record.status != original
+            || original.phase != LaunchPhase::Exited
+            || !record.catalogue_eligible()
+            || record.resume_successor.is_some()
+            || state.runs.contains_key(&next.run_id)
+            || next.run_id == original.run.run_id
+        {
+            return Err(denied());
+        }
+        let key = state
+            .runs
+            .get(&original.run.run_id)
+            .cloned()
+            .ok_or_else(denied)?;
+        state
+            .records
+            .get_mut(&key)
+            .ok_or_else(denied)?
+            .resume_successor = Some(next.clone());
+        Ok(())
+    }
+
+    #[cfg(all(windows, feature = "remote-observer"))]
+    pub(crate) fn finish_workbench_resume(
+        &self,
+        caller: &CallerIdentity,
+        original: &LaunchStatus,
+        next: &RunKey,
+        bound: bool,
+    ) -> Result<(), SafeError> {
+        let denied = || error("REMOTE_MANAGEMENT_TARGET_UNAVAILABLE");
+        let mut state = self.state.lock();
+        let record = self.checked_run_record(&state, caller, &original.run)?;
+        if &record.status != original || record.resume_successor.as_ref() != Some(next) {
+            return Err(denied());
+        }
+        if bound {
+            let child = self.checked_run_record(&state, caller, next)?;
+            let old_source = record.source.as_ref().ok_or_else(denied)?;
+            let next_source = child.source.as_ref().ok_or_else(denied)?;
+            if !matches!(
+                child.status.phase,
+                LaunchPhase::Running | LaunchPhase::Exited
+            ) || child.resumed_from.is_some()
+                || old_source.cli != next_source.cli
+                || old_source.profile_id != next_source.profile_id
+                || old_source.profile_revision != next_source.profile_revision
+            {
+                return Err(denied());
+            }
+            let key = state.runs.get(&next.run_id).cloned().ok_or_else(denied)?;
+            state.records.get_mut(&key).ok_or_else(denied)?.resumed_from =
+                Some(original.run.clone());
+        } else {
+            // Only release a claimed identity if native launch was definitely
+            // not started, not for a lost acknowledgement or an unknown spawn.
+            if state
+                .runs
+                .get(&next.run_id)
+                .and_then(|key| state.records.get(key))
+                .is_some_and(|child| {
+                    !matches!(
+                        child.status.phase,
+                        LaunchPhase::Failed | LaunchPhase::Cancelled
+                    )
+                })
+            {
+                return Err(denied());
+            }
+            let key = state
+                .runs
+                .get(&original.run.run_id)
+                .cloned()
+                .ok_or_else(denied)?;
+            state
+                .records
+                .get_mut(&key)
+                .ok_or_else(denied)?
+                .resume_successor = None;
+        }
+        Ok(())
     }
 
     /// Only accepts a provider identity and a physical project resolved by

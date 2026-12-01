@@ -26,13 +26,18 @@ struct State {
     result: (i64, i32),
     synced: bool,
     active: bool,
+    view_generation: u64,
+    dialogue_offset: Option<u32>,
+    dialogue_page: Option<String>,
+    dialogue_last: Option<String>,
 }
 pub(crate) struct Control {
     state: Mutex<State>,
     change: Notify,
+    dialogue_eligible: bool,
 }
 impl Control {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(dialogue_eligible: bool) -> Self {
         Self {
             state: Mutex::new(State {
                 next: 0,
@@ -41,9 +46,46 @@ impl Control {
                 result: (0, 0),
                 synced: false,
                 active: true,
+                view_generation: 0,
+                dialogue_offset: None,
+                dialogue_page: None,
+                dialogue_last: None,
             }),
             change: Notify::new(),
+            dialogue_eligible,
         }
+    }
+    pub(crate) fn dialogue_eligible(&self) -> bool {
+        self.dialogue_eligible && self.state.lock().ok().is_some_and(|s| s.active)
+    }
+    pub(crate) fn set_dialogue(&self, offset: i32) -> bool {
+        let Ok(mut s) = self.state.lock() else { return false };
+        if (offset != -1 && !self.dialogue_eligible) || !s.active || s.result.1 == 1
+            || (offset != -1 && !(0..=100_000).contains(&offset))
+            || (offset != -1 && offset % 32 != 0) {
+            return false;
+        }
+        let Some(generation) = s.view_generation.checked_add(1) else { return false };
+        s.view_generation = generation;
+        s.dialogue_offset = u32::try_from(offset).ok();
+        s.dialogue_page = None;
+        s.dialogue_last = None;
+        s.synced = false;
+        self.change.notify_one();
+        true
+    }
+    fn mark_projection_acknowledged(&self, generation: u64) -> Result<bool, DataError> {
+        let mut s = self.state.lock().map_err(|_| DataError::Context)?;
+        if !s.active || s.view_generation != generation || s.dialogue_offset.is_some() {
+            return Ok(false);
+        }
+        s.synced = true;
+        Ok(true)
+    }
+    pub(crate) fn take_dialogue(&self) -> Option<String> {
+        let mut s = self.state.lock().ok()?;
+        if !s.active || s.dialogue_offset.is_none() { return None; }
+        s.dialogue_page.take()
     }
     pub(crate) fn take_frame(&self) -> Option<String> {
         let mut s = self.state.lock().ok()?;
@@ -76,7 +118,7 @@ impl Control {
     }
     pub(crate) fn enqueue(&self, bytes: Vec<u8>) -> Option<i64> {
         let mut s = self.state.lock().ok()?;
-        if !s.active || !s.synced || s.result.1 == 1 {
+        if !s.active || !s.synced || s.dialogue_offset.is_some() || s.result.1 == 1 {
             return None;
         }
         let id = s.next.checked_add(1)?;
@@ -103,6 +145,9 @@ impl Control {
             s.synced = false;
             s.input = None;
             s.frame = None;
+            s.dialogue_offset = None;
+            s.dialogue_page = None;
+            s.dialogue_last = None;
             if s.result.1 == 1 {
                 s.result.1 = 4;
             }
@@ -357,6 +402,31 @@ pub(crate) async fn serve(
         if tokio::time::Instant::now() >= lease.due {
             tokio::select! {biased;_=stop.changed()=>return Ok(()),r=lease.refresh(client,&mut seq)=>r?};
         }
+        let (offset, generation) = {
+            let s = c.state.lock().map_err(|_| DataError::Context)?;
+            (s.dialogue_offset, s.view_generation)
+        };
+        if let Some(offset) = offset {
+            let query = wire::Message::DialogueRead {
+                profile: 1, request: counter(&mut seq)?.to_string(), offset,
+            };
+            let reply = tokio::select!{biased;_=stop.changed()=>return Ok(()),r=command(client,query)=>r?};
+            let wire::Message::DialoguePage { lines, has_more, .. } = reply else {
+                return Err(DataError::Context);
+            };
+            let page = serde_json::json!({"offset":offset,"messages":lines,"has_more":has_more});
+            let encoded = serde_json::to_string(&page).map_err(|_| DataError::Codec)?;
+            {
+                let mut s = c.state.lock().map_err(|_| DataError::Context)?;
+                if s.active && s.view_generation == generation && s.dialogue_offset == Some(offset)
+                    && s.dialogue_last.as_ref() != Some(&encoded) {
+                    s.dialogue_last = Some(encoded.clone());
+                    s.dialogue_page = Some(encoded);
+                }
+            }
+            tokio::select!{biased;_=stop.changed()=>return Ok(()),_=tokio::time::sleep(Duration::from_millis(1100))=>{}}
+            continue;
+        }
         // This exact Host lane negotiates classic full-frame snapshots. There is
         // no fallback or second socket when a frame/ACK is rejected.
         let snapshot_request = request("Snapshot", counter(&mut seq)?)?;
@@ -395,9 +465,10 @@ pub(crate) async fn serve(
         )
         .map_err(|_| DataError::Codec)?;
         tokio::select! {biased;_=stop.changed()=>return Ok(()),r=exchange(client,&ack)=> {if !matches!(r?,wire::Message::ProjectionAcknowledged{..}){return Err(DataError::Context);}}}
-        {
-            let mut s = c.state.lock().map_err(|_| DataError::Context)?;
-            s.synced = true;
+        // Always finish the exact wire exchange. Only a frame from this view
+        // generation can enable writes; a view switch may have raced the ACK.
+        if !c.mark_projection_acknowledged(generation)? {
+            continue;
         }
         let next = async {
             loop {
@@ -426,8 +497,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dialogue_never_admits_input_and_clears_on_return_and_retirement() {
+        let old = Control::new(false);
+        assert!(!old.set_dialogue(0));
+        assert!(old.set_dialogue(-1));
+        assert!(old.enqueue(b"wait for actual frame".to_vec()).is_none());
+        let c = Control::new(true);
+        assert!(c.dialogue_eligible());
+        assert!(!c.set_dialogue(1));
+        assert!(!c.set_dialogue(100_032));
+        c.state.lock().unwrap().synced = true;
+        let input = c.enqueue(b"explicit".to_vec()).unwrap();
+        assert!(!c.set_dialogue(0));
+        c.resolve(input, 2);
+        assert!(c.set_dialogue(32));
+        assert!(c.enqueue(b"not sent".to_vec()).is_none());
+        c.state.lock().unwrap().dialogue_page = Some("same-run body".into());
+        assert_eq!(c.take_dialogue().as_deref(), Some("same-run body"));
+        assert!(c.take_dialogue().is_none());
+        assert!(c.set_dialogue(-1));
+        assert!(c.take_dialogue().is_none());
+        assert!(c.enqueue(b"wait for actual frame".to_vec()).is_none());
+        c.finish();
+        assert!(!c.dialogue_eligible());
+        assert!(!c.set_dialogue(0));
+    }
+
+    #[test]
+    fn stale_projection_ack_cannot_enable_input_after_returning_to_terminal() {
+        let c = Control::new(true);
+        let original_view = c.state.lock().unwrap().view_generation;
+        assert!(c.set_dialogue(0));
+        assert!(c.set_dialogue(-1));
+        assert!(!c.mark_projection_acknowledged(original_view).unwrap());
+        assert!(c.enqueue(vec![1]).is_none());
+        let terminal_view = c.state.lock().unwrap().view_generation;
+        assert!(c.mark_projection_acknowledged(terminal_view).unwrap());
+        assert!(c.enqueue(vec![2]).is_some());
+        c.finish();
+        assert!(!c.mark_projection_acknowledged(terminal_view).unwrap());
+    }
+
+    #[test]
     fn exact_frame_confirmation_is_single_use_and_retirement_drops_queued_bytes() {
-        let c = Control::new();
+        let c = Control::new(false);
         assert!(c.enqueue(vec![1]).is_none());
         c.state.lock().unwrap().frame = Some(Frame {
             id: 7,

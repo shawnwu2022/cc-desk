@@ -198,6 +198,36 @@ pub(crate) async fn sign_catalog(
     )
     .await
 }
+pub(crate) async fn sign_workbench_control(
+    approved: ApprovedSetup,
+    pair: super::store::RelayPair,
+    run: crate::run_supervisor::NativeRunAdmission,
+    offer: [u8; 16],
+    offer_end: Instant,
+    authority_end: Instant,
+) -> Result<super::shares::Live> {
+    on_worker(
+        approved,
+        move |exec, custody, _owners, ready, expected, _scope| {
+            let key = custody
+                .observer_endpoint_handle(ready, expected)
+                .map_err(|_| ControlFailure::Locked)?;
+            exec.block_on(super::shares::sign_workbench_control(
+                expected.origin.clone(),
+                pair,
+                expected.endpoint_spki,
+                run,
+                offer,
+                offer_end,
+                authority_end,
+                &key,
+            ))
+            .map_err(ControlFailure::from)
+        },
+    )
+    .await
+}
+
 pub(crate) async fn sign_ready(
     approved: ApprovedSetup,
     catalog: Arc<super::shares::Live>,

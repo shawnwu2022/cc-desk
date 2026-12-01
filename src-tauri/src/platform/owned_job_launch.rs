@@ -284,6 +284,16 @@ impl OwnedJobLaunchSlot {
         snapshot: Arc<LaunchSnapshot>,
         ticket: StartTicket,
     ) -> Result<ManagedStartAttempt, SafeError> {
+        self.start_native_checked(snapshot, ticket, &|| Ok(()))
+    }
+
+    pub(crate) fn start_native_checked(
+        &self,
+        snapshot: Arc<LaunchSnapshot>,
+        ticket: StartTicket,
+        check: &dyn Fn() -> Result<(), SafeError>,
+    ) -> Result<ManagedStartAttempt, SafeError> {
+        check()?;
         let mut preparation = ticket.preparing();
         let request = snapshot.request();
         let spec = super::launch::resolve_process(&crate::cli::invocation::build_invocation(
@@ -300,6 +310,8 @@ impl OwnedJobLaunchSlot {
             .map_err(|_| error("MANAGED_JOB_UNAVAILABLE"))?;
         let job = unsafe { OwnedHandle::from_raw_handle(handle.0) };
         let identity = Arc::new(());
+        // Recheck immediately before entering the original managed spawn.
+        check()?;
         let result = self.launch_bound(
             prepared,
             command,

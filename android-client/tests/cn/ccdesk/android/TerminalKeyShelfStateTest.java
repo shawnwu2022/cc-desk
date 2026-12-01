@@ -4,7 +4,9 @@ package cn.ccdesk.android;
 public final class TerminalKeyShelfStateTest {
     public static void main(String[] args) {
         TerminalKeyShelfState keys = new TerminalKeyShelfState();
-        expect(false, keys, "keyboard hidden leaves room for output");
+        expect(true, keys, "shortcuts are visible on entering the terminal");
+        keys.toggle();
+        expect(false, keys, "manual collapse leaves room for output");
         keys.updateIme(true);
         expect(true, keys, "software keyboard reveals shortcuts");
         keys.toggle();
@@ -25,7 +27,7 @@ public final class TerminalKeyShelfStateTest {
         expect(true, keys, "manual pin remains until dismissed");
         keys.toggle();
         expect(false, keys, "unpin returns space to output");
-        System.out.println("TerminalKeyShelfStateTest: 9 checks passed");
+        System.out.println("TerminalKeyShelfStateTest: 10 checks passed");
     }
 
     private static void expect(boolean expected, TerminalKeyShelfState keys, String why) {

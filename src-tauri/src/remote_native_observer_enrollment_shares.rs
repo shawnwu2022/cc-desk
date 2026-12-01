@@ -134,7 +134,7 @@ impl Approval {
         let (frozen, end) = permit
             .consume(|frozen, end| (frozen, end))
             .ok_or(Error::Authority)?;
-        make_live(Arc::new(frozen), self.0.lease.clone(), end, key)
+        make_live(Arc::new(frozen), self.0.lease.clone(), end, None, key)
             .await
             .map(Some)
     }
@@ -143,10 +143,12 @@ async fn make_live(
     frozen: Arc<Frozen>,
     lease: Arc<ApprovalLease>,
     authority_end: Instant,
+    advertise_end: Option<Instant>,
     key: &KeyRequestHandle,
 ) -> Result<Live> {
     frozen.check()?;
     let end = authority_end.min(Instant::now() + TTL);
+    let end = advertise_end.map_or(end, |advertise| end.min(advertise));
     let expires = unix_ms()?
         .checked_add(end.saturating_duration_since(Instant::now()).as_millis() as u64)
         .ok_or(Error::Expired)?;
@@ -171,6 +173,47 @@ async fn make_live(
         expires,
         authority_end,
     })
+}
+
+/// Produce one narrow controller offer only after a device-authorized
+/// workbench transaction resolved the original, still-owned running session.
+pub(crate) async fn sign_workbench_control(
+    origin: CanonicalOrigin,
+    pair: RelayPair,
+    host: [u8; 91],
+    run: NativeRunAdmission,
+    offer_id: [u8; 16],
+    advertise_end: Instant,
+    authority_end: Instant,
+    key: &KeyRequestHandle,
+) -> Result<Live> {
+    if Instant::now() >= advertise_end || offer_id == [0; 16] || !url_shape(&origin) {
+        return Err(Error::Authority);
+    }
+    let scope = run.scope().map_err(|_| Error::Authority)?;
+    encode_scope(&scope).map_err(|_| Error::Authority)?;
+    let frozen = Frozen {
+        origin,
+        pair,
+        host,
+        offers: vec![Offer {
+            target: Target {
+                run,
+                label: "CC Desk".into(),
+                role: DataRole::Controller,
+            },
+            id: offer_id,
+            scope,
+        }],
+    };
+    make_live(
+        Arc::new(frozen),
+        ApprovalLease::new(),
+        authority_end,
+        Some(advertise_end),
+        key,
+    )
+    .await
 }
 
 impl Live {
@@ -209,6 +252,7 @@ impl Live {
             self.frozen.clone(),
             self.lease.clone(),
             self.authority_end,
+            None,
             key,
         )
         .await

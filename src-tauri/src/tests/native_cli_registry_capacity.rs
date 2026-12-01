@@ -1,6 +1,57 @@
 use super::*;
 use crate::cli::types::{CliKind, LaunchAction};
 
+#[cfg(all(windows, feature = "remote-observer"))]
+#[test]
+fn workbench_resume_claim_rejects_live_and_duplicate_and_requires_known_abort() {
+    let registry = RunRegistry::new(8);
+    let owner = caller(&registry);
+    let original = request("original", "old-tab", "old-run", 1);
+    let child = request("child", "new-tab", "new-run", 1);
+    let next = RunKey {
+        run_id: child.run_id.clone(),
+        generation: child.generation,
+    };
+    let active = running(&registry, &owner, &original);
+    assert!(registry
+        .claim_workbench_resume(&owner, &active, &next)
+        .is_err());
+    registry.mark_exited(&active.run).unwrap();
+    assert!(registry
+        .claim_workbench_resume(&owner, &registry.status(&owner, "original").unwrap(), &next)
+        .is_err());
+    registry.retire(&active.run).unwrap();
+    let closed = registry.status(&owner, "original").unwrap();
+    assert!(registry
+        .claim_workbench_resume(&owner, &closed, &next)
+        .is_ok());
+    assert!(registry
+        .claim_workbench_resume(&owner, &closed, &next)
+        .is_err());
+    assert!(registry
+        .finish_workbench_resume(&owner, &closed, &next, false)
+        .is_ok());
+    assert!(registry
+        .claim_workbench_resume(&owner, &closed, &next)
+        .is_ok());
+    let unknown = registry.reserve(&owner, &child).unwrap();
+    let Reservation::New(mut unknown) = unknown else {
+        panic!("unexpected prior reservation");
+    };
+    assert!(unknown.begin());
+    drop(unknown);
+    assert_eq!(
+        registry.status(&owner, "child").unwrap().phase,
+        LaunchPhase::Indeterminate
+    );
+    assert!(registry
+        .finish_workbench_resume(&owner, &closed, &next, false)
+        .is_err());
+    assert!(registry
+        .claim_workbench_resume(&owner, &closed, &next)
+        .is_err());
+}
+
 fn caller(registry: &RunRegistry<usize>) -> CallerIdentity {
     registry.activate_window("main").unwrap()
 }

@@ -274,7 +274,15 @@ pub extern "system" fn Java_cn_ccdesk_android_NativeDesktopBackend_nativeLoadSha
     approval: jni::objects::JByteArray<'_>,
 ) -> jlong {
     load_share_list(
-        env, facade, local_id, origin, endpoint, relay, approval, false, false,
+        env,
+        facade,
+        local_id,
+        origin,
+        endpoint,
+        relay,
+        approval,
+        false,
+        crate::android_shares::ReadPurpose::Shares,
     )
 }
 
@@ -290,7 +298,15 @@ pub extern "system" fn Java_cn_ccdesk_android_NativeDesktopBackend_nativeLoadArc
     approval: jni::objects::JByteArray<'_>,
 ) -> jlong {
     load_share_list(
-        env, facade, local_id, origin, endpoint, relay, approval, true, false,
+        env,
+        facade,
+        local_id,
+        origin,
+        endpoint,
+        relay,
+        approval,
+        true,
+        crate::android_shares::ReadPurpose::Shares,
     )
 }
 #[unsafe(no_mangle)]
@@ -314,8 +330,102 @@ pub extern "system" fn Java_cn_ccdesk_android_NativeDesktopBackend_nativeLoadMan
         relay,
         approval,
         archived == jni::sys::JNI_TRUE,
-        true,
+        crate::android_shares::ReadPurpose::Management,
     )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_cn_ccdesk_android_NativeDesktopBackend_nativeLoadLaunchChoices(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    facade: jni::objects::JObject<'_>,
+    local_id: jni::objects::JByteArray<'_>,
+    origin: jni::objects::JString<'_>,
+    endpoint: jni::objects::JByteArray<'_>,
+    relay: jni::objects::JByteArray<'_>,
+    approval: jni::objects::JByteArray<'_>,
+) -> jlong {
+    load_share_list(
+        env,
+        facade,
+        local_id,
+        origin,
+        endpoint,
+        relay,
+        approval,
+        false,
+        crate::android_shares::ReadPurpose::Launch,
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_cn_ccdesk_android_NativeDesktopBackend_nativeLoadHistory(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    facade: jni::objects::JObject<'_>,
+    local_id: jni::objects::JByteArray<'_>,
+    origin: jni::objects::JString<'_>,
+    endpoint: jni::objects::JByteArray<'_>,
+    relay: jni::objects::JByteArray<'_>,
+    approval: jni::objects::JByteArray<'_>,
+    reference: jni::objects::JByteArray<'_>,
+    offset: jint,
+) -> jlong {
+    use cc_desk_remote_security::workbench_history::{HistoryRequest, MAX_OFFSET, PAGE_SIZE};
+    let Some(reference) = exact_bytes(&env, &reference) else {
+        return 0;
+    };
+    if reference == [0; 32]
+        || offset < 0
+        || offset as u32 > MAX_OFFSET
+        || offset as u32 % PAGE_SIZE != 0
+    {
+        return 0;
+    }
+    load_share_list(
+        env,
+        facade,
+        local_id,
+        origin,
+        endpoint,
+        relay,
+        approval,
+        false,
+        crate::android_shares::ReadPurpose::History(HistoryRequest {
+            reference,
+            offset: offset as u32,
+        }),
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_cn_ccdesk_android_NativeDesktopBackend_nativeHistoryPage(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+) -> jni::sys::jstring {
+    catch_unwind(AssertUnwindSafe(|| {
+        let text = crate::android_shares::history_page(id)?;
+        Some(env.new_string(text).ok()?.into_raw())
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or_else(ptr::null_mut)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_cn_ccdesk_android_NativeDesktopBackend_nativeLaunchChoices(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+) -> jni::sys::jstring {
+    catch_unwind(AssertUnwindSafe(|| {
+        let text = crate::android_shares::launch_choices(id)?;
+        Some(env.new_string(text).ok()?.into_raw())
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or_else(ptr::null_mut)
 }
 
 #[unsafe(no_mangle)]
@@ -389,6 +499,45 @@ pub extern "system" fn Java_cn_ccdesk_android_NativeDesktopBackend_nativeManagem
         .unwrap_or(0)
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_cn_ccdesk_android_NativeDesktopBackend_nativeLoadProjects(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    facade: jni::objects::JObject<'_>,
+    local_id: jni::objects::JByteArray<'_>,
+    origin: jni::objects::JString<'_>,
+    endpoint: jni::objects::JByteArray<'_>,
+    relay: jni::objects::JByteArray<'_>,
+    approval: jni::objects::JByteArray<'_>,
+) -> jlong {
+    load_share_list(
+        env,
+        facade,
+        local_id,
+        origin,
+        endpoint,
+        relay,
+        approval,
+        false,
+        crate::android_shares::ReadPurpose::Projects,
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_cn_ccdesk_android_NativeDesktopBackend_nativeProjectRows(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+) -> jni::sys::jstring {
+    catch_unwind(AssertUnwindSafe(|| {
+        let text = crate::android_shares::project_rows(id)?;
+        Some(env.new_string(text).ok()?.into_raw())
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or_else(ptr::null_mut)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn load_share_list(
     mut env: JNIEnv<'_>,
@@ -399,7 +548,7 @@ fn load_share_list(
     relay: jni::objects::JByteArray<'_>,
     approval: jni::objects::JByteArray<'_>,
     archived: bool,
-    management: bool,
+    purpose: crate::android_shares::ReadPurpose,
 ) -> jlong {
     catch_unwind(AssertUnwindSafe(|| {
         use cc_desk_remote_record::appbind::CanonicalOrigin;
@@ -414,7 +563,7 @@ fn load_share_list(
         }
         let input = crate::android_shares::Inputs {
             origin,
-            management,
+            purpose,
             mode: if archived {
                 ListMode::Archived
             } else {
@@ -541,6 +690,33 @@ pub extern "system" fn Java_cn_ccdesk_android_NativeDesktopBackend_nativeTakeCon
     .flatten()
     .unwrap_or_else(ptr::null_mut)
 }
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_cn_ccdesk_android_NativeDesktopBackend_nativeDialogueEligible(
+    _env: JNIEnv<'_>, _class: JClass<'_>, token: jlong,
+) -> jni::sys::jboolean {
+    u8::from(catch_unwind(|| crate::viewer_role(token) == 2 &&
+        crate::control_owner(token).is_some_and(|c| c.dialogue_eligible())).unwrap_or(false))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_cn_ccdesk_android_NativeDesktopBackend_nativeSetDialoguePage(
+    _env: JNIEnv<'_>, _class: JClass<'_>, token: jlong, offset: jint,
+) -> jni::sys::jboolean {
+    u8::from(catch_unwind(|| crate::viewer_role(token) == 2 &&
+        crate::control_owner(token).is_some_and(|c| c.set_dialogue(offset))).unwrap_or(false))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_cn_ccdesk_android_NativeDesktopBackend_nativeTakeDialoguePage(
+    env: JNIEnv<'_>, _class: JClass<'_>, token: jlong,
+) -> jni::sys::jstring {
+    catch_unwind(AssertUnwindSafe(|| {
+        if crate::viewer_role(token) != 2 { return None; }
+        let page = crate::control_owner(token)?.take_dialogue()?;
+        Some(env.new_string(page).ok()?.into_raw())
+    })).ok().flatten().unwrap_or_else(ptr::null_mut)
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_cn_ccdesk_android_NativeDesktopBackend_nativeConfirmControllerFrame(
     _env: JNIEnv<'_>,

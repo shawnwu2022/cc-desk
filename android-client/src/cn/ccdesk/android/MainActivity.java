@@ -21,15 +21,24 @@ import java.util.UUID;
 
 public final class MainActivity extends Activity {
     private static final String HOME_SESSIONS = "home.sessions";
+    private static final String HOME_SETTINGS = "home.settings";
+    private static final String HOME_PROJECTS = "home.projects";
+    private static final String APPEARANCE = "appearance";
     private static final long ORDINARY_RETRY_MS = 5 * 60_000L;
     private static final long PREPARING_RETRY_MS = 3_000L;
-    private static final int MAX_PREPARING_RETRIES = 6;
+    private static final int MAX_PREPARING_RETRIES = SharedCatalogueProgress.FAST_RETRY_LIMIT;
     private LinearLayout content;
     private RemoteHomeView home;
     private WholeDesktopLauncher wholeDesktop;
     private SessionBrowser sessionBrowser;
     private boolean showingSessions;
+    private boolean showingSettings;
+    private boolean showingProjects;
+    private DesktopBackend.Desktop projectDesktop;
+    private MobileAppearance appearance;
     private boolean projectionForeground;
+    private AlertDialog transcriptDialog;
+    private DesktopBackend.Desktop transcriptDesktop;
     private final java.util.Set<UUID> initialSessionLoads = new java.util.HashSet<>();
     private final Handler sessionRetryHandler = new Handler(Looper.getMainLooper());
     private final Runnable retryOrdinarySessions = this::retryOrdinarySessionsWhileForeground;
@@ -42,8 +51,9 @@ public final class MainActivity extends Activity {
     private NativeDesktopBackend backend;
     private boolean restoringDevices;
     private boolean pairingPending;
+    private boolean enrollmentStarted;
     private boolean cancellingEnrollment;
-    private enum PairingNotice { NONE, FAILED, SAVED, CANCELLED, CANCEL_UNCONFIRMED }
+    private enum PairingNotice { NONE, FAILED, HARDWARE_UNAVAILABLE, BIOMETRICS_NOT_ENROLLED, SAVED, CANCELLED, CANCEL_UNCONFIRMED }
     private PairingNotice pairingNotice = PairingNotice.NONE;
     private TerminalControlPanel controlPanel;
     private DesktopBackend.Desktop controlDesktop;
@@ -65,8 +75,13 @@ public final class MainActivity extends Activity {
     };
 
     @Override public void onCreate(Bundle state) {
+        appearance = MobileAppearance.fromPreference(getPreferences(MODE_PRIVATE).getString(APPEARANCE, null));
+        setTheme(useDarkPalette() ? android.R.style.Theme_Material_NoActionBar
+            : android.R.style.Theme_Material_Light_NoActionBar);
         super.onCreate(state);
-        showingSessions = state != null && state.getBoolean(HOME_SESSIONS, false);
+        showingSettings = state != null && state.getBoolean(HOME_SETTINGS, false);
+        showingProjects = !showingSettings && state != null && state.getBoolean(HOME_PROJECTS, false);
+        showingSessions = !showingSettings && !showingProjects && (state == null || state.getBoolean(HOME_SESSIONS, true));
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setDecorFitsSystemWindows(false);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
@@ -94,13 +109,31 @@ public final class MainActivity extends Activity {
         render();
     }
 
+    @Override public void onConfigurationChanged(android.content.res.Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        if (appearance != MobileAppearance.SYSTEM) return;
+        boolean dark = useDarkPalette();
+        setTheme(dark ? android.R.style.Theme_Material_NoActionBar
+            : android.R.style.Theme_Material_Light_NoActionBar);
+        if (controlPanel != null) {
+            // 只切换颜色，保留控制句柄、未发送输入及原回执状态。
+            controlPanel.applyAppearance(dark);
+            return;
+        }
+        lastHomeSessions = false;
+        render();
+    }
+
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putBoolean(HOME_SESSIONS, showingSessions);
+        state.putBoolean(HOME_SETTINGS, showingSettings);
+        state.putBoolean(HOME_PROJECTS, showingProjects);
     }
 
     @Override public void onDestroy() {
         active = false;
+        closeTranscript();
         if (controlPanel != null) controlPanel.closeLocally();
         ScanMailbox.clear(scanOwner);
         if (pendingConfirmation != null) pendingConfirmation.close();
@@ -110,6 +143,9 @@ public final class MainActivity extends Activity {
     }
 
     private void render() {
+        if (transcriptDesktop != null && (!showingSessions || !projectionForeground ||
+            !canUseDesktop(transcriptDesktop) || backend.state(transcriptDesktop) != DesktopBackend.State.CATALOGUE_READY))
+            closeTranscript();
         if (showingSessions && lastHomeSessions && sessionBrowser != null && home.root.isAttachedToWindow()
             && java.util.Objects.equals(lastHomeSelection, selected)) {
             sessionBrowser.refresh();
@@ -120,17 +156,23 @@ public final class MainActivity extends Activity {
         RemoteHomeView previous = home;
         int scrollY = previous != null && lastHomeSessions == showingSessions
             && java.util.Objects.equals(lastHomeSelection, selected) ? previous.scroll.getScrollY() : 0;
-        home = new RemoteHomeView(this);
+        home = new RemoteHomeView(this, useDarkPalette());
         content = home.body;
-        home.build(showingSessions, () -> navigateHome(false), () -> navigateHome(true));
+        home.build(showingSessions, showingSettings, showingProjects, () -> navigateHome(false),
+            () -> navigateHome(true), this::navigateSettings, this::navigateProjects);
         setContentView(home.root);
         home.root.requestApplyInsets();
         lastHomeSessions = showingSessions;
         lastHomeSelection = selected;
+        if (showingSettings) {
+            renderAppearance();
+            return;
+        }
         try {
             List<DesktopBackend.Desktop> rows = store.read();
             if (selected != null && rows.stream().noneMatch(row -> row.localId.equals(selected))) selected = null;
-            if (showingSessions) renderSessions(rows);
+            if (showingProjects) renderProjects(rows);
+            else if (showingSessions) renderSessions(rows);
             else renderDevices(rows);
         } catch (IOException e) {
             LinearLayout card = home.card(content);
@@ -145,10 +187,157 @@ public final class MainActivity extends Activity {
     }
 
     private void navigateHome(boolean sessions) {
-        if (showingSessions == sessions) return;
+        if (!showingSettings && !showingProjects && showingSessions == sessions) return;
+        showingSettings = false;
+        showingProjects = false;
+        clearProjectPage();
         showingSessions = sessions;
         if (!sessions) stopManagementViews();
+        loadInitialOrdinarySessions();
+        schedulePreparingCatalogueRetry();
         render();
+    }
+
+    private void navigateSettings() {
+        if (showingSettings) return;
+        showingSettings = true;
+        showingSessions = false;
+        showingProjects = false;
+        clearProjectPage();
+        stopManagementViews();
+        loadInitialOrdinarySessions();
+        schedulePreparingCatalogueRetry();
+        render();
+    }
+
+    private void navigateProjects() {
+        if (showingProjects) return;
+        showingProjects = true;
+        showingSessions = false;
+        showingSettings = false;
+        stopManagementViews();
+        render();
+        if (projectDesktop != null && canUseDesktop(projectDesktop)
+            && backend.projectReadState(projectDesktop) == NativeDesktopBackend.ProjectReadState.IDLE)
+            backend.loadProjects(projectDesktop, identities);
+    }
+
+    private void clearProjectPage() {
+        DesktopBackend.Desktop previous = projectDesktop;
+        projectDesktop = null;
+        if (previous != null && backend != null) backend.clearProjects(previous);
+    }
+
+    private void renderProjects(List<DesktopBackend.Desktop> rows) {
+        home.title(content, "项目", 24, true);
+        if (restoringDevices) {
+            home.body(content, "正在验证已配对设备…", 15);
+            return;
+        }
+        List<DesktopBackend.Desktop> eligible = new java.util.ArrayList<>();
+        for (DesktopBackend.Desktop row : rows) {
+            if (canUseDesktop(row) && backend.state(row) != DesktopBackend.State.REVOKED)
+                eligible.add(row);
+        }
+        if (projectDesktop != null && eligible.stream().noneMatch(row ->
+            row.localId.equals(projectDesktop.localId) && row.hostId.equals(projectDesktop.hostId)
+            && row.relay.equals(projectDesktop.relay))) clearProjectPage();
+        if (eligible.isEmpty()) {
+            home.body(content, "先配对一台电脑，再读取它授权共享的项目。", 15);
+            home.action(content, "前往设备", false, () -> navigateHome(false));
+            return;
+        }
+        if (projectDesktop == null && eligible.size() == 1) projectDesktop = eligible.get(0);
+        LinearLayout toolbar = home.compactToolbar(content);
+        DesktopBackend.Desktop target = projectDesktop;
+        String device = target == null ? "选择电脑" : displayName(rows, target);
+        home.workbenchScope(home.compactAction(toolbar, device + " ▾", true,
+            () -> chooseProjectDesktop(rows, eligible)));
+        if (target == null) {
+            home.body(content, "请选择项目来源。手机只显示已授权项目的别名，不显示电脑上的路径。", 15);
+            return;
+        }
+        NativeDesktopBackend.ProjectReadState state = backend.projectReadState(target);
+        if (state != NativeDesktopBackend.ProjectReadState.LOADING)
+            home.compactAction(toolbar, state == NativeDesktopBackend.ProjectReadState.READY ? "刷新" : "读取", false, () -> {
+                if (showingProjects && projectionForeground && projectDesktop == target
+                    && canUseDesktop(target)) backend.loadProjects(target, identities);
+            });
+        home.rule(content);
+        switch (state) {
+            case IDLE:
+                home.body(content, "如果这台电脑还没有授权，请在电脑上允许此手机完整访问 CC Desk。", 15);
+                break;
+            case LOADING:
+                home.status(content, "正在读取项目…", true);
+                break;
+            case BUSY:
+                home.body(content, "正在读取会话或使用终端，未中断该连接。请稍后重试。", 15);
+                break;
+            case UNAVAILABLE:
+                home.body(content, "未收到项目列表。请确认电脑在线，且已允许此手机完整访问 CC Desk。", 15);
+                break;
+            case READY:
+                List<NativeDesktopBackend.ProjectRow> projects = backend.projectRows(target);
+                if (projects.isEmpty()) {
+                    home.body(content, "这台电脑没有返回可显示的项目。", 15);
+                    home.body(content, "未设置别名的项目不会显示。", 13);
+                }
+                else for (NativeDesktopBackend.ProjectRow project : projects)
+                    home.projectRow(content, project.alias, project.providers);
+                break;
+        }
+    }
+
+    private void chooseProjectDesktop(List<DesktopBackend.Desktop> rows,
+            List<DesktopBackend.Desktop> eligible) {
+        String[] names = new String[eligible.size()];
+        for (int i = 0; i < eligible.size(); i++) names[i] = displayName(rows, eligible.get(i));
+        new AlertDialog.Builder(this).setTitle("项目来源")
+            .setItems(names, (dialog, index) -> {
+                DesktopBackend.Desktop target = eligible.get(index);
+                if (!showingProjects || !projectionForeground || !canUseDesktop(target)
+                    || backend.state(target) == DesktopBackend.State.REVOKED) return;
+                clearProjectPage();
+                projectDesktop = target;
+                render();
+                if (backend.projectReadState(target) == NativeDesktopBackend.ProjectReadState.IDLE)
+                    backend.loadProjects(target, identities);
+            }).setNegativeButton("取消", null).show();
+    }
+
+    private boolean useDarkPalette() {
+        boolean systemDark = (getResources().getConfiguration().uiMode
+            & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+            == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        return appearance.isDark(systemDark);
+    }
+
+    private void renderAppearance() {
+        home.title(content, "设置", 24, true);
+        home.title(content, "外观", 16, true);
+        android.widget.RadioGroup group = new android.widget.RadioGroup(this);
+        content.addView(group);
+        for (MobileAppearance mode : MobileAppearance.values()) {
+            android.widget.RadioButton option = new android.widget.RadioButton(this);
+            option.setId(android.view.View.generateViewId());
+            option.setText(mode == MobileAppearance.LIGHT ? "浅色"
+                : mode == MobileAppearance.DARK ? "深色" : "跟随系统");
+            option.setTag(mode);
+            option.setMinHeight(Math.round(48 * getResources().getDisplayMetrics().density));
+            group.addView(option);
+            if (mode == appearance) group.check(option.getId());
+        }
+        group.setOnCheckedChangeListener((view, checkedId) -> {
+            android.view.View selection = view.findViewById(checkedId);
+            if (selection == null || !(selection.getTag() instanceof MobileAppearance)) return;
+            MobileAppearance next = (MobileAppearance) selection.getTag();
+            if (next == appearance) return;
+            boolean wasDark = useDarkPalette();
+            appearance = next;
+            getPreferences(MODE_PRIVATE).edit().putString(APPEARANCE, next.preferenceKey()).apply();
+            if (wasDark != useDarkPalette()) recreate();
+        });
     }
 
     private void renderDevices(List<DesktopBackend.Desktop> rows) {
@@ -161,7 +350,7 @@ public final class MainActivity extends Activity {
             home.title(card, name, 20, true);
             if (canUseDesktop(row)) {
                 DesktopBackend.State state = backend.state(row);
-                home.status(card, deviceStatus(state), isEngaged(state));
+                home.status(card, deviceStatus(state, row.localId), isEngaged(state));
             } else {
                 home.status(card, "已保存 · 配对凭据尚未验证", false);
                 home.body(card, "凭据验证前无法查看远程会话。", 15);
@@ -183,9 +372,13 @@ public final class MainActivity extends Activity {
         }
         if (pairingPending) {
             LinearLayout card = home.card(content);
-            home.title(card, "等待电脑确认", 20, true);
-            home.status(card, "已发起配对", true);
-            home.body(card, "在电脑的远程连接页同意这次请求。本机验证并保存凭据后才算配对完成。", 15);
+            if (enrollmentStarted) {
+                home.title(card, "等待电脑确认", 20, true);
+                home.body(card, "等电脑端出现配对请求后点同意。", 15);
+            } else {
+                home.title(card, "正在准备配对", 20, true);
+                home.body(card, "正在创建这台手机的安全密钥。", 15);
+            }
             home.action(card, cancellingEnrollment ? "正在取消…" : "取消配对", false,
                 this::cancelEnrollment).setEnabled(!cancellingEnrollment);
         } else {
@@ -193,6 +386,12 @@ public final class MainActivity extends Activity {
             if (pairingNotice == PairingNotice.FAILED) {
                 home.title(card, "配对未完成", 20, true);
                 home.body(card, "请检查电脑和中转是否可用。若邀请已过期或被拒绝，请在电脑上创建新的邀请后重试。", 15);
+            } else if (pairingNotice == PairingNotice.HARDWARE_UNAVAILABLE) {
+                home.title(card, "本机无法创建安全密钥", 20, true);
+                home.body(card, "配对请求尚未发送。请确认手机支持硬件安全密钥，或改用另一台安卓手机。", 15);
+            } else if (pairingNotice == PairingNotice.BIOMETRICS_NOT_ENROLLED) {
+                home.title(card, "本机未录入强生物识别", 20, true);
+                home.body(card, "配对请求尚未发送。如需配对，请先在安卓系统设置中录入设备支持的指纹或面容，再重试。", 15);
             } else if (pairingNotice == PairingNotice.SAVED) {
                 home.title(card, "已配对并保存", 20, true);
                 home.body(card, "可以在设备卡片中查看会话。是否有内容取决于电脑的共享授权。", 15);
@@ -248,17 +447,35 @@ public final class MainActivity extends Activity {
         private List<DesktopBackend.Desktop> rows;
         private final Button scope;
         private final Button refreshButton;
+        private final Button newButton;
+        private final Button searchToggle;
+        private final Button archives;
+        private final Button[] lifecycleFilters;
+        private WorkbenchFilter filter = WorkbenchFilter.ALL;
+        private boolean searchOpen;
         private final EditText search;
         private final Button clear;
         private final LinearLayout searchRow;
         private final TextView searchCoverage;
+        private final TextView sessionSection;
+        private final LinearLayout toolbar;
+        private final LinearLayout lifecycle;
+        private final android.view.View toolbarDivider;
+        private final android.view.View lifecycleDivider;
         private final LinearLayout results;
 
         SessionBrowser(List<DesktopBackend.Desktop> rows) {
             this.rows = rows;
-            home.title(content, "会话", 28, true);
-            scope = home.action(content, "全部电脑", false, () -> chooseSessionDevice(this.rows));
-            refreshButton = home.action(content, "刷新会话", true, this::refreshSelected);
+            toolbar = home.workbenchToolbar(content, true);
+            scope = home.compactAction(toolbar, "全部电脑 ▾", true, () -> chooseSessionDevice(this.rows));
+            home.workbenchScope(scope);
+            searchToggle = home.compactAction(toolbar, "搜索", false, this::toggleSearch);
+            home.compactIcon(searchToggle, MobileLineIcon.Mark.SEARCH, "搜索会话");
+            refreshButton = home.compactAction(toolbar, "↻", false, this::refreshSelected);
+            refreshButton.setContentDescription("刷新会话");
+            newButton = home.compactAction(toolbar, "+", false, this::chooseLaunchDesktop);
+            home.workbenchNew(newButton);
+            toolbarDivider = home.rule(content);
             searchRow = new LinearLayout(MainActivity.this);
             searchRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
             search = new EditText(MainActivity.this);
@@ -276,7 +493,23 @@ public final class MainActivity extends Activity {
             clear.setOnClickListener(unused -> search.setText(""));
             searchRow.addView(clear);
             content.addView(searchRow);
-            searchCoverage = home.body(content, "", 14);
+            lifecycle = home.workbenchToolbar(content, false);
+            lifecycleFilters = new Button[WorkbenchFilter.values().length];
+            String[] captions = {"全部", "运行中", "已关闭"};
+            for (WorkbenchFilter value : WorkbenchFilter.values()) {
+                lifecycleFilters[value.ordinal()] = home.compactAction(lifecycle, captions[value.ordinal()], false, () -> {
+                    filter = value;
+                    renderResults(false);
+                    home.scroll.scrollTo(0, 0);
+                });
+            }
+            android.view.View spacer = new android.view.View(MainActivity.this);
+            lifecycle.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1));
+            archives = home.compactAction(lifecycle, "归档 ›", false, this::chooseArchiveDevice);
+            archives.setContentDescription("选择电脑并查看归档会话");
+            lifecycleDivider = home.rule(content);
+            searchCoverage = home.body(content, "", 12);
+            sessionSection = home.workbenchSection(content, "最近会话");
             results = new LinearLayout(MainActivity.this);
             results.setOrientation(LinearLayout.VERTICAL);
             content.addView(results);
@@ -288,6 +521,62 @@ public final class MainActivity extends Activity {
                 @Override public void afterTextChanged(android.text.Editable value) {}
             });
             renderResults(false);
+        }
+
+        private void toggleSearch() {
+            searchOpen = !searchOpen;
+            if (!searchOpen) {
+                search.setText("");
+                search.clearFocus();
+                getSystemService(android.view.inputmethod.InputMethodManager.class)
+                    .hideSoftInputFromWindow(search.getWindowToken(), 0);
+            }
+            setToolbarVisible(!rows.isEmpty());
+            if (searchOpen) {
+                search.requestFocus();
+                search.post(() -> {
+                    if (sessionBrowser == this && searchOpen)
+                        getSystemService(android.view.inputmethod.InputMethodManager.class)
+                            .showSoftInput(search, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+                });
+            }
+        }
+
+        private boolean canLaunchRow(DesktopBackend.Desktop row) {
+            return (selected == null || selected.equals(row.localId)) && canUseDesktop(row) && backend.canLaunch(row);
+        }
+
+        private void chooseLaunchDesktop() {
+            if (!showingSessions || !projectionForeground) return;
+            List<DesktopBackend.Desktop> choices = new java.util.ArrayList<>();
+            for (DesktopBackend.Desktop row : rows) if (canLaunchRow(row)) choices.add(row);
+            if (choices.isEmpty()) return;
+            if (choices.size() == 1) { backend.loadSessionLauncher(choices.get(0), identities); return; }
+            String[] names = choices.stream().map(row -> displayName(rows, row)).toArray(String[]::new);
+            new AlertDialog.Builder(MainActivity.this).setTitle("选择在哪台电脑上新建")
+                .setItems(names, (dialog, which) -> {
+                    DesktopBackend.Desktop row = choices.get(which);
+                    if (showingSessions && projectionForeground && canLaunchRow(row))
+                        backend.loadSessionLauncher(row, identities);
+                }).setNegativeButton("取消", null).show();
+        }
+
+        private void chooseArchiveDevice() {
+            java.util.ArrayList<DesktopBackend.Desktop> candidates = new java.util.ArrayList<>();
+            for (DesktopBackend.Desktop row : rows) {
+                if (canRefreshRow(row)) candidates.add(row);
+            }
+            if (candidates.isEmpty()) return;
+            if (candidates.size() == 1) {
+                loadArchived(candidates.get(0));
+                return;
+            }
+            String[] names = candidates.stream().map(row -> displayName(rows, row)).toArray(String[]::new);
+            new AlertDialog.Builder(MainActivity.this).setTitle("查看哪台电脑的归档")
+                .setItems(names, (dialog, which) -> {
+                    DesktopBackend.Desktop row = candidates.get(which);
+                    if (sessionBrowser == SessionBrowser.this && canRefreshRow(row)) loadArchived(row);
+                }).setNegativeButton("取消", null).show();
         }
 
         private boolean canRefreshRow(DesktopBackend.Desktop row) {
@@ -318,10 +607,26 @@ public final class MainActivity extends Activity {
         }
 
         private void setToolbarVisible(boolean visible) {
-            scope.setVisibility(visible ? android.view.View.VISIBLE : android.view.View.GONE);
-            refreshButton.setVisibility(visible && rows.stream().anyMatch(this::canRefreshRow)
+            int visibility = visible ? android.view.View.VISIBLE : android.view.View.GONE;
+            toolbar.setVisibility(visibility);
+            toolbarDivider.setVisibility(visibility);
+            lifecycle.setVisibility(visibility);
+            lifecycleDivider.setVisibility(visibility);
+            sessionSection.setVisibility(visibility);
+            scope.setVisibility(visibility);
+            boolean canLaunch = visible && rows.stream().anyMatch(this::canLaunchRow);
+            refreshButton.setVisibility(visible && !canLaunch && rows.stream().anyMatch(this::canRefreshRow)
                 ? android.view.View.VISIBLE : android.view.View.GONE);
-            searchRow.setVisibility(visible ? android.view.View.VISIBLE : android.view.View.GONE);
+            newButton.setVisibility(canLaunch ? android.view.View.VISIBLE : android.view.View.GONE);
+            searchToggle.setVisibility(visible ? android.view.View.VISIBLE : android.view.View.GONE);
+            archives.setVisibility(visible ? android.view.View.VISIBLE : android.view.View.GONE);
+            archives.setEnabled(visible && rows.stream().anyMatch(this::canRefreshRow));
+            searchRow.setVisibility(visible && searchOpen ? android.view.View.VISIBLE : android.view.View.GONE);
+            for (int i = 0; i < lifecycleFilters.length; i++) {
+                Button tab = lifecycleFilters[i];
+                tab.setVisibility(visible ? android.view.View.VISIBLE : android.view.View.GONE);
+                home.workbenchFilter(tab, i == filter.ordinal());
+            }
             if (!visible) searchCoverage.setVisibility(android.view.View.GONE);
         }
 
@@ -365,11 +670,14 @@ public final class MainActivity extends Activity {
             clear.setVisibility(hasText ? android.view.View.VISIBLE : android.view.View.GONE);
             String query = SessionTitleFilter.normalize(search.getText());
             SessionSearchCoverage coverage = new SessionSearchCoverage();
-            boolean matched = false;
-            for (DesktopBackend.Desktop row : rows) {
+            boolean flat = chosen == null && backend != null && rows.stream().allMatch(desktop ->
+                canUseDesktop(desktop) && backend.state(desktop) == DesktopBackend.State.CATALOGUE_READY
+                    && !backend.archiveCatalogue(desktop));
+            boolean matched = flat && renderGlobalCatalogue(query, coverage);
+            for (DesktopBackend.Desktop row : flat ? java.util.Collections.<DesktopBackend.Desktop>emptyList() : rows) {
                 if (selected != null && !selected.equals(row.localId)) continue;
                 String name = displayName(rows, row);
-                try { matched |= renderDesktop(results, row, name, query, coverage); }
+                try { matched |= renderDesktop(results, row, name, query, coverage, filter); }
                 catch (RuntimeException denied) {
                     coverage.add(SessionSearchCoverage.Device.NOT_CONNECTED);
                     if (!SessionTitleFilter.matches(query, name, null)) continue;
@@ -393,6 +701,31 @@ public final class MainActivity extends Activity {
                 });
             }
         }
+        private boolean renderGlobalCatalogue(String query, SessionSearchCoverage coverage) {
+            List<UnifiedCatalogueRow> combined = new java.util.ArrayList<>();
+            for (DesktopBackend.Desktop desktop : rows) {
+                coverage.add(SessionSearchCoverage.Device.LOADED);
+                String name = displayName(rows, desktop);
+                for (NativeDesktopBackend.CatalogueRow row : backend.catalogueRows(desktop))
+                    if (filter.includes(row.lifecycle) && SessionTitleFilter.matches(query, name, row.title))
+                        combined.add(new UnifiedCatalogueRow(desktop, row, name));
+            }
+            combined.sort((a, b) -> Long.compare(b.row.activityMs, a.row.activityMs));
+            for (UnifiedCatalogueRow item : combined)
+                renderCatalogueEntry(results, item.desktop, item.name, item.row, false);
+            if (combined.isEmpty() && query.isEmpty())
+                home.body(results, "没有符合当前筛选的会话。", 13);
+            return !combined.isEmpty();
+        }
+    }
+
+    private static final class UnifiedCatalogueRow {
+        final DesktopBackend.Desktop desktop;
+        final NativeDesktopBackend.CatalogueRow row;
+        final String name;
+        UnifiedCatalogueRow(DesktopBackend.Desktop desktop, NativeDesktopBackend.CatalogueRow row, String name) {
+            this.desktop = desktop; this.row = row; this.name = name;
+        }
     }
 
     private void chooseSessionDevice(List<DesktopBackend.Desktop> rows) {
@@ -411,6 +744,9 @@ public final class MainActivity extends Activity {
     }
 
     private void select(UUID localId) {
+        showingProjects = false;
+        showingSettings = false;
+        clearProjectPage();
         selected = localId;
         showingSessions = true;
         if (localId == null) getPreferences(MODE_PRIVATE).edit().remove("selected").apply();
@@ -434,11 +770,18 @@ public final class MainActivity extends Activity {
             || state == DesktopBackend.State.CATALOGUE_PREPARING;
     }
 
+    private boolean canAutomaticallyReadCatalogue(DesktopBackend.Desktop desktop) {
+        UUID projectTarget = showingProjects && projectDesktop != null
+            && backend.readingProjects(projectDesktop) ? projectDesktop.localId : null;
+        return SharedCatalogueProgress.mayStartAutomaticRead(desktop.localId, projectTarget);
+    }
+
     private void loadInitialOrdinarySessions() {
         if (!active || !projectionForeground || backend == null || controlPanel != null) return;
         try {
             for (DesktopBackend.Desktop row : store.read()) {
-                if (canUseDesktop(row) && backend.state(row) == DesktopBackend.State.DISCONNECTED
+                if (canUseDesktop(row) && canAutomaticallyReadCatalogue(row)
+                        && backend.state(row) == DesktopBackend.State.DISCONNECTED
                         && initialSessionLoads.add(row.localId)) refreshDesktop(row);
             }
         } catch (IOException ignored) {
@@ -451,7 +794,8 @@ public final class MainActivity extends Activity {
         if (backend != null && controlPanel == null) {
             try {
                 for (DesktopBackend.Desktop row : store.read()) {
-                    if (!canUseDesktop(row) || !initialSessionLoads.contains(row.localId)) continue;
+                    if (!canUseDesktop(row) || !canAutomaticallyReadCatalogue(row)
+                            || !initialSessionLoads.contains(row.localId)) continue;
                     DesktopBackend.State state = backend.state(row);
                     if (state == DesktopBackend.State.DISCONNECTED
                             || state == DesktopBackend.State.UNAVAILABLE) refreshDesktop(row);
@@ -477,7 +821,7 @@ public final class MainActivity extends Activity {
                 // Preserve the budget across each asynchronous retry's loading transition.
                 if (state == DesktopBackend.State.LOADING_SHARES
                         || state == DesktopBackend.State.CATALOGUE_PREPARING) inProgress.add(row.localId);
-                if (state == DesktopBackend.State.CATALOGUE_PREPARING
+                if (state == DesktopBackend.State.CATALOGUE_PREPARING && canAutomaticallyReadCatalogue(row)
                         && preparingRetries.getOrDefault(row.localId, 0) < MAX_PREPARING_RETRIES) pending = true;
             }
             preparingRetries.keySet().retainAll(inProgress);
@@ -492,8 +836,8 @@ public final class MainActivity extends Activity {
         if (!active || !projectionForeground || backend == null || controlPanel != null) return;
         try {
             for (DesktopBackend.Desktop row : store.read()) {
-                if (!canUseDesktop(row) || backend.state(row) != DesktopBackend.State.CATALOGUE_PREPARING)
-                    continue;
+                if (!canUseDesktop(row) || !canAutomaticallyReadCatalogue(row)
+                        || backend.state(row) != DesktopBackend.State.CATALOGUE_PREPARING) continue;
                 int attempts = preparingRetries.getOrDefault(row.localId, 0);
                 if (attempts >= MAX_PREPARING_RETRIES) continue;
                 preparingRetries.put(row.localId, attempts + 1);
@@ -518,7 +862,14 @@ public final class MainActivity extends Activity {
             || state == DesktopBackend.State.MANAGEMENT_VIEWING;
     }
 
-    private String deviceStatus(DesktopBackend.State state) {
+    private SharedCatalogueProgress catalogueProgress(DesktopBackend.State state, UUID desktop) {
+        return SharedCatalogueProgress.forRead(state == DesktopBackend.State.CATALOGUE_PREPARING,
+            preparingRetries.getOrDefault(desktop, 0));
+    }
+
+    private String deviceStatus(DesktopBackend.State state, UUID desktop) {
+        if (state == DesktopBackend.State.LOADING_SHARES || state == DesktopBackend.State.CATALOGUE_PREPARING)
+            return catalogueProgress(state, desktop).label;
         return state == DesktopBackend.State.DISCONNECTED ? "已配对 · 未连接" : label(state);
     }
 
@@ -526,6 +877,7 @@ public final class MainActivity extends Activity {
         switch (state) {
             case SHARES_READY:
             case CATALOGUE_READY:
+            case LAUNCH_READY:
             case MANAGEMENT_READY:
                 return SessionSearchCoverage.Device.LOADED;
             case OBSERVING:
@@ -543,8 +895,159 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void renderCompactCatalogue(LinearLayout target, DesktopBackend.Desktop desktop, String name,
+            String query, WorkbenchFilter filter, List<NativeDesktopBackend.CatalogueRow> catalogue) {
+        boolean archived = backend.archiveCatalogue(desktop);
+        LinearLayout header = home.compactToolbar(target);
+        home.compactHeading(header, archived ? name + " · 归档（只读）" : name);
+        Button actions = home.compactAction(header, "⋯", false, () -> {});
+        actions.setContentDescription("会话列表操作：" + name);
+        actions.setOnClickListener(anchor -> {
+            PopupMenu menu = new PopupMenu(this, anchor);
+            menu.getMenu().add(0, 1, 0, "管理会话");
+            menu.getMenu().add(0, 2, 0, "管理归档");
+            menu.getMenu().add(0, 3, 0, "查看普通会话");
+            menu.getMenu().add(0, 4, 0, archived ? "刷新归档" : "查看归档");
+            menu.setOnMenuItemClickListener(item -> {
+                if (!canUseDesktop(desktop) || backend.state(desktop) != DesktopBackend.State.CATALOGUE_READY)
+                    return false;
+                switch (item.getItemId()) {
+                    case 1: backend.loadManagement(desktop, identities); return true;
+                    case 2: backend.loadArchivedManagement(desktop, identities); return true;
+                    case 3: refreshDesktop(desktop); return true;
+                    case 4: loadArchived(desktop); return true;
+                    default: return false;
+                }
+            });
+            menu.show();
+        });
+        home.rule(target);
+        int count = 0;
+        for (NativeDesktopBackend.CatalogueRow row : catalogue) {
+            if ((!archived && !filter.includes(row.lifecycle)) || !SessionTitleFilter.matches(query, name, row.title))
+                continue;
+            renderCatalogueEntry(target, desktop, name, row, archived);
+            count++;
+        }
+        if (count == 0) home.body(target, archived ? "没有可查看的归档会话。" :
+            "没有符合当前筛选的会话。", 13);
+    }
+
+    private void renderCatalogueEntry(LinearLayout target, DesktopBackend.Desktop desktop, String name,
+            NativeDesktopBackend.CatalogueRow row, boolean archived) {
+        boolean open = "open".equals(row.lifecycle);
+        String state = open ? "运行中" : ("closed".equals(row.lifecycle) ? "已关闭" : "历史");
+        home.compactSession(target, row.title, sessionLocation(name, row), row.provider, state, open, row.manageable() || row.readable() ? () -> {
+            if (!showingSessions || !projectionForeground || !canUseDesktop(desktop)) return;
+            if (!archived && row.manageable()) showCatalogueActions(desktop, name, row);
+            else if (row.readable()) openTranscript(desktop, row);
+        } : null);
+    }
+
+    private String sessionLocation(String host, NativeDesktopBackend.CatalogueRow row) {
+        String provider = RemoteHomeView.providerName(row.provider);
+        return host + (row.project == null ? "" : " · " + row.project) + (provider.isEmpty() ? "" : " · " + provider);
+    }
+
+    private void showCatalogueActions(DesktopBackend.Desktop desktop, String name,
+            NativeDesktopBackend.CatalogueRow row) {
+        boolean open = "open".equals(row.lifecycle);
+        List<MobileSessionActions> actions = open
+            ? MobileSessionActions.forOpenCatalogue(row.manageable(), row.readable())
+            : MobileSessionActions.forClosedCatalogue(row.manageable(), row.readable());
+        home.sessionSheet(row.title, sessionLocation(name, row) + (open ? " · 运行中" : " · 已关闭"), actions, action -> {
+                if (!showingSessions || !projectionForeground || !canUseDesktop(desktop) ||
+                    !backend.catalogueRows(desktop).contains(row)) return;
+                switch (action) {
+                    case READ_HISTORY: openTranscript(desktop, row); break;
+                    case RESUME_CLOSED:
+                    case CONTINUE_WRITABLE:
+                    case ARCHIVE:
+                        backend.executeCatalogueAction(desktop, identities, row, action, null); break;
+                    case CLOSE:
+                        confirmSessionClose(name, row.title, () ->
+                            backend.executeCatalogueAction(desktop, identities, row, action, null));
+                        break;
+                    case RENAME:
+                        askSessionTitle(row.title, title ->
+                            backend.executeCatalogueAction(desktop, identities, row, action, title));
+                        break;
+                }
+            });
+    }
+
+    private void openTranscript(DesktopBackend.Desktop desktop, NativeDesktopBackend.CatalogueRow row) {
+        closeTranscript();
+        LinearLayout entries = new LinearLayout(this);
+        entries.setOrientation(LinearLayout.VERTICAL);
+        entries.setSaveEnabled(false);
+        ScrollView scroll = pairingDialogContent(entries);
+        scroll.setSaveEnabled(false);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(row.title).setView(scroll)
+            .setNegativeButton("关闭", null).setNeutralButton("上一页", null)
+            .setPositiveButton("下一页", null).create();
+        transcriptDialog = dialog;
+        transcriptDesktop = desktop;
+        dialog.setOnDismissListener(ignored -> {
+            entries.removeAllViews();
+            if (transcriptDialog == dialog) {
+                transcriptDialog = null;
+                transcriptDesktop = null;
+                if (backend != null) backend.cancelHistory(desktop);
+            }
+        });
+        if (dialog.getWindow() != null)
+            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.show();
+        requestTranscriptPage(dialog, scroll, entries, desktop, row, 0);
+    }
+
+    private void closeTranscript() {
+        AlertDialog dialog = transcriptDialog;
+        if (dialog == null) return;
+        DesktopBackend.Desktop desktop = transcriptDesktop;
+        transcriptDialog = null;
+        transcriptDesktop = null;
+        if (backend != null && desktop != null) backend.cancelHistory(desktop);
+        dialog.dismiss();
+    }
+
+    private void requestTranscriptPage(AlertDialog dialog, ScrollView scroll, LinearLayout entries,
+            DesktopBackend.Desktop desktop, NativeDesktopBackend.CatalogueRow row, int offset) {
+        if (transcriptDialog != dialog || !projectionForeground || !canUseDesktop(desktop)) return;
+        Button previous = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
+        Button next = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        previous.setEnabled(false);
+        next.setEnabled(false);
+        entries.removeAllViews();
+        home.body(entries, "正在读取这条会话…", 14);
+        backend.readHistory(desktop, identities, row, offset, page -> {
+            if (transcriptDialog != dialog || !dialog.isShowing() || !projectionForeground ||
+                !canUseDesktop(desktop) || backend.state(desktop) != DesktopBackend.State.CATALOGUE_READY) return;
+            entries.removeAllViews();
+            scroll.scrollTo(0, 0);
+            if (page == null) {
+                home.body(entries, "未能读取。检查电脑连接，或刷新列表后重试。", 14);
+                next.setEnabled(true);
+                next.setText("重试");
+                next.setOnClickListener(v -> requestTranscriptPage(dialog, scroll, entries, desktop, row, offset));
+                return;
+            }
+            if (page.messages.isEmpty()) home.body(entries, "此页没有可显示的消息。", 14);
+            for (NativeDesktopBackend.HistoryMessage message : page.messages)
+                home.conversationMessage(entries, message.assistant, message.text, message.truncated);
+            previous.setEnabled(offset > 0);
+            previous.setOnClickListener(v -> requestTranscriptPage(dialog, scroll, entries, desktop, row,
+                offset - NativeDesktopBackend.HISTORY_PAGE_SIZE));
+            next.setText("下一页");
+            next.setEnabled(page.hasMore);
+            next.setOnClickListener(v -> requestTranscriptPage(dialog, scroll, entries, desktop, row,
+                offset + NativeDesktopBackend.HISTORY_PAGE_SIZE));
+        });
+    }
+
     private boolean renderDesktop(LinearLayout target, DesktopBackend.Desktop desktop, String name,
-            String query, SessionSearchCoverage coverage) {
+            String query, SessionSearchCoverage coverage, WorkbenchFilter filter) {
         boolean nameMatches = SessionTitleFilter.matches(query, name, null);
         if (!canUseDesktop(desktop)) {
             coverage.add(SessionSearchCoverage.Device.UNVERIFIED);
@@ -568,18 +1071,39 @@ public final class MainActivity extends Activity {
             || snapshots.stream().anyMatch(session -> SessionTitleFilter.matches(query, name, session.title));
         boolean hasLiveAction = isEngaged(state) || state == DesktopBackend.State.LOADING_SHARES
             || state == DesktopBackend.State.AWAITING_OBSERVER
-            || state == DesktopBackend.State.MANAGEMENT_READY || state == DesktopBackend.State.MANAGEMENT_WAITING;
+            || state == DesktopBackend.State.MANAGEMENT_READY || state == DesktopBackend.State.LAUNCH_READY
+            || state == DesktopBackend.State.MANAGEMENT_WAITING;
         SessionSearchCoverage.Device coverageState = searchCoverageFor(state);
         if (!matched && !hasLiveAction) {
             coverage.add(coverageState);
             return false;
         }
 
+        if (state == DesktopBackend.State.CATALOGUE_READY) {
+            renderCompactCatalogue(target, desktop, name, query, filter, catalogue);
+            coverage.add(coverageState);
+            return matched;
+        }
         LinearLayout card = home.card(target);
         home.title(card, name, 20, true);
-        home.status(card, deviceStatus(state), isEngaged(state));
+        home.status(card, deviceStatus(state, desktop.localId), isEngaged(state));
         switch (state) {
+            case LAUNCH_READY:
+                List<NativeDesktopBackend.LaunchChoice> launches = backend.launchChoices(desktop);
+                if (launches.isEmpty()) home.body(card, "这台电脑没有可新建的项目和 CLI 配置。", 15);
+                for (NativeDesktopBackend.LaunchChoice choice : launches)
+                    home.action(card, choice.label(), false, () -> {
+                        if (showingSessions && projectionForeground && canUseDesktop(desktop))
+                            backend.chooseLaunch(desktop, choice);
+                    });
+                home.action(card, "取消新建", false, () -> backend.disconnectObserver(desktop));
+                break;
             case MANAGEMENT_READY:
+                NativeDesktopBackend.ManagementItem requested = backend.takeRequestedManagementRow(desktop);
+                if (requested != null) target.post(() -> {
+                    if (showingSessions && projectionForeground && isCurrentManaged(desktop, requested))
+                        showManagedActions(desktop, name, requested);
+                });
                 if (manageable.isEmpty()) home.body(card, backend.managementArchived(desktop)
                     ? "没有可管理的归档会话" : "没有可管理的会话", 15);
                 for (boolean archived : new boolean[]{false, true}) {
@@ -590,17 +1114,9 @@ public final class MainActivity extends Activity {
                             home.title(card, archived ? "归档会话" : "普通会话", 16, true);
                             heading = true;
                         }
-                        home.title(card, row.title, 16, false);
-                        if (!archived) {
-                            home.body(card, "open".equals(row.lifecycle) ? "打开" : "已关闭", 14);
-                            home.action(card, "改名", false, () -> editManagedTitle(desktop, row));
-                        }
-                        if (!"open".equals(row.lifecycle))
-                            home.action(card, archived ? "恢复" : "归档", false, () -> backend.changeManagementArchive(desktop, row));
-                        else if (!archived) {
-                            home.action(card, "接回原会话", true, () -> backend.reconnectManagementRun(desktop, row));
-                            home.action(card, "关闭会话", false, () -> confirmManagedClose(desktop, row));
-                        }
+                        boolean open = "open".equals(row.lifecycle);
+                        home.compactSession(card, row.title, archived ? "已归档" : open ? "打开" : "已关闭",
+                            open, () -> showManagedActions(desktop, name, row));
                     }
                 }
                 home.action(card, "关闭管理", false, () -> backend.disconnectObserver(desktop));
@@ -638,23 +1154,11 @@ public final class MainActivity extends Activity {
                 home.action(card, "查看归档", false, () -> loadArchived(desktop));
                 break;
             case CATALOGUE_PREPARING:
+                if (catalogueProgress(state, desktop.localId) == SharedCatalogueProgress.STILL_WAITING)
+                    home.body(card, "暂未收到会话列表。请确认桌面端在线后刷新，无需重新配对。", 14);
                 home.action(card, "刷新这台电脑", false, () -> refreshDesktop(desktop));
                 break;
-            case CATALOGUE_READY:
-                boolean archiveCatalogue = backend.archiveCatalogue(desktop);
-                if (archiveCatalogue) home.title(card, "归档会话（只读）", 16, true);
-                if (catalogue.isEmpty()) home.body(card, archiveCatalogue ? "没有可查看的归档会话。" : "没有可查看的会话。", 15);
-                for (NativeDesktopBackend.CatalogueRow row : catalogue) {
-                    if (!SessionTitleFilter.matches(query, name, row.title)) continue;
-                    home.title(card, row.title, 16, false);
-                    home.body(card, "open".equals(row.lifecycle) ? "打开" :
-                        ("closed".equals(row.lifecycle) ? "已关闭" : "历史"), 14);
-                }
-                home.action(card, "管理会话", false, () -> backend.loadManagement(desktop, identities));
-                home.action(card, "管理归档", false, () -> backend.loadArchivedManagement(desktop, identities));
-                home.action(card, "查看普通会话", false, () -> refreshDesktop(desktop));
-                home.action(card, archiveCatalogue ? "刷新归档" : "查看归档", false, () -> loadArchived(desktop));
-                break;
+
             case SHARES_READY:
                 if (offers.isEmpty()) home.body(card, "没有可查看的会话。请检查电脑上的共享设置。", 15);
                 for (DesktopBackend.Offer offer : offers) {
@@ -668,6 +1172,9 @@ public final class MainActivity extends Activity {
                 home.action(card, "关闭会话列表", false, () -> backend.disconnectObserver(desktop));
                 break;
             case CONTROLLING:
+                if (backend.takeAutoOpenControl(desktop)) target.post(() -> {
+                    if (showingSessions && projectionForeground && controlPanel == null) openControl(desktop, name);
+                });
                 home.action(card, "打开控制台", true, () -> openControl(desktop, name));
                 home.action(card, "停止控制", false, () -> backend.disconnectObserver(desktop));
                 break;
@@ -693,26 +1200,63 @@ public final class MainActivity extends Activity {
         return matched;
     }
 
-    private void confirmManagedClose(DesktopBackend.Desktop desktop, NativeDesktopBackend.ManagementItem row) {
-        new android.app.AlertDialog.Builder(this).setTitle("关闭会话？")
-            .setMessage(row.title + "正在运行。关闭会结束这个会话，历史会保留。")
+    private boolean isCurrentManaged(DesktopBackend.Desktop desktop, NativeDesktopBackend.ManagementItem row) {
+        return canUseDesktop(desktop) && backend.managementRows(desktop).contains(row);
+    }
+
+    private void showManagedActions(DesktopBackend.Desktop desktop, String device,
+            NativeDesktopBackend.ManagementItem row) {
+        if (!isCurrentManaged(desktop, row)) return;
+        List<MobileSessionActions> actions = MobileSessionActions.forState(row.archived, row.lifecycle,
+            backend.canControlManagement(desktop, row));
+        if (actions.isEmpty()) return;
+        String state = row.archived ? "已归档" : "open".equals(row.lifecycle) ? "打开" : "已关闭";
+        home.sessionSheet(row.title, device + " · " + state, actions, action -> {
+            if (!isCurrentManaged(desktop, row)) {
+                new AlertDialog.Builder(this).setMessage("当前会话的管理权限或状态已变更，请重新打开管理列表。")
+                    .setPositiveButton("知道了", null).show();
+                return;
+            }
+            switch (action) {
+                case CONTINUE_WRITABLE: backend.controlManagementRun(desktop, row); break;
+                case RECONNECT_READ_ONLY: backend.reconnectManagementRun(desktop, row); break;
+                case RENAME: editManagedTitle(desktop, row); break;
+                case CLOSE: confirmManagedClose(desktop, device, row); break;
+                case ARCHIVE:
+                case RESTORE: backend.changeManagementArchive(desktop, row); break;
+            }
+        });
+    }
+
+    private void confirmManagedClose(DesktopBackend.Desktop desktop, String device,
+            NativeDesktopBackend.ManagementItem row) {
+        confirmSessionClose(device, row.title, () -> backend.closeManagementRun(desktop, row));
+    }
+
+    private void confirmSessionClose(String device, String title, Runnable close) {
+        new AlertDialog.Builder(this).setTitle("关闭会话？")
+            .setMessage("电脑：" + device + "\n会话：" + title + "\n关闭会结束该会话，历史会保留。")
             .setNegativeButton("取消", null)
-            .setPositiveButton("关闭会话", (dialog, which) -> backend.closeManagementRun(desktop, row))
+            .setPositiveButton("关闭会话", (dialog, which) -> close.run())
             .show();
     }
 
     private void editManagedTitle(DesktopBackend.Desktop desktop, NativeDesktopBackend.ManagementItem row) {
+        askSessionTitle(row.title, title -> backend.renameManagement(desktop, row, title));
+    }
+
+    private void askSessionTitle(String original, java.util.function.Consumer<String> apply) {
         android.widget.EditText title = new android.widget.EditText(this);
         title.setSingleLine(true);
         title.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(256)});
-        title.setText(row.title);
+        title.setText(original);
         title.selectAll();
         new android.app.AlertDialog.Builder(this).setTitle("改名").setView(title)
             .setNegativeButton("取消", null)
             .setPositiveButton("保存", (dialog, which) -> {
                 String value = title.getText().toString().trim();
                 if (!value.isEmpty() && value.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 256)
-                    backend.renameManagement(desktop, row, value);
+                    apply.accept(value);
             }).show();
     }
 
@@ -721,7 +1265,10 @@ public final class MainActivity extends Activity {
         if (exact == 0) return;
         controlDesktop = desktop;
         controlHandle = exact;
-        controlPanel = new TerminalControlPanel(this, source,
+        String title = backend.controlTitle(desktop), details = backend.controlContext(desktop);
+        String subtitle = source + (details.isEmpty() ? "" : " · " + details);
+        controlPanel = new TerminalControlPanel(this, title.isEmpty() ? source : title,
+            title.isEmpty() && details.isEmpty() ? null : subtitle, useDarkPalette(),
             java.util.EnumSet.allOf(TerminalControlPanel.Key.class), new TerminalControlPanel.Actions() {
                 @Override public void send(String text, TerminalControlPanel.Completion done) {
                     backend.sendControl(desktop, exact, text, null, done);
@@ -730,6 +1277,9 @@ public final class MainActivity extends Activity {
                     backend.sendControl(desktop, exact, null, key, done);
                 }
                 @Override public void leave() { leaveControl(true); }
+                @Override public boolean chooseDialogue(int offset) {
+                    return backend.changeDialogue(desktop, exact, offset);
+                }
             });
         setContentView(controlPanel);
         controlPanel.requestApplyInsets();
@@ -764,8 +1314,9 @@ public final class MainActivity extends Activity {
         List<DesktopBackend.Session> updates = backend.observerSessions(desktop);
         DesktopBackend.Session frame = updates.isEmpty() ? null : updates.get(0);
         boolean ready = backend.controllerReady(desktop, original);
-        controlPanel.update(frame == null ? "" : frame.text, ready, ready ? "已连接，可以输入" : "等待电脑确认并同步输出");
-        if (frame != null && frame.frameId > 0)
+        controlPanel.update(frame == null ? "" : frame.text, ready, ready ? "已连接，可以输入" : "正在同步桌面终端…");
+        controlPanel.updateDialogue(backend.dialogueEligible(desktop, original), backend.dialogue(desktop, original));
+        if (controlPanel.showingOriginalTerminal() && frame != null && frame.frameId > 0)
             backend.confirmDisplayedFrame(desktop, original, frame.frameId);
     }
 
@@ -811,6 +1362,7 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         projectionForeground = true;
+        if (backend != null) backend.projectForeground(true);
         sessionRetryHandler.postDelayed(retryOrdinarySessions, ORDINARY_RETRY_MS);
         loadInitialOrdinarySessions();
         schedulePreparingCatalogueRetry();
@@ -818,10 +1370,16 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStop() {
         projectionForeground = false;
+        closeTranscript();
+        if (backend != null) backend.projectForeground(false);
         sessionRetryHandler.removeCallbacks(retryOrdinarySessions);
         sessionRetryHandler.removeCallbacks(retryPreparingCatalogues);
         preparingRetries.clear();
         if (controlPanel != null) leaveControl(true);
+        if (showingProjects) {
+            clearProjectPage();
+            render();
+        }
         stopManagementViews();
         super.onStop();
     }
@@ -834,6 +1392,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onBackPressed() {
         if (controlPanel != null) leaveControl(true);
+        else if (showingProjects) navigateHome(true);
         else if (showingSessions) navigateHome(false);
         else super.onBackPressed();
     }
@@ -913,7 +1472,7 @@ public final class MainActivity extends Activity {
             try { invite = PairingInvite.fromPasted(locator, code.getText()); }
             catch (IllegalArgumentException e) { code.requestFocus(); code.setError("请粘贴电脑显示的完整配对码"); return; }
             dialog.dismiss();
-            confirm(invite);
+            redeem(invite);
         });
     }
 
@@ -996,15 +1555,18 @@ public final class MainActivity extends Activity {
         if (!active || epoch != enrollmentEpoch) return;
         enrollmentEpoch++;
         pairingPending = false;
+        enrollmentStarted = false;
         cancellingEnrollment = false;
         pairingNotice = notice;
         render();
     }
 
     private void redeem(PairingInvite invite) {
+        if (!active || backend == null || pairingPending) { invite.close(); return; }
         long epoch = ++enrollmentEpoch;
         pairingNotice = PairingNotice.NONE;
         pairingPending = true;
+        enrollmentStarted = false;
         render();
         DesktopBackend.EnrollmentCallback completion = new DesktopBackend.EnrollmentCallback() {
             @Override public void approved(DesktopBackend.Desktop desktop) {
@@ -1014,9 +1576,20 @@ public final class MainActivity extends Activity {
                     loadInitialOrdinarySessions();
                 });
             }
-            @Override public void state(DesktopBackend.State state) {
-                if (state != DesktopBackend.State.WAITING_FOR_DESKTOP)
-                    runOnUiThread(() -> finishEnrollment(epoch, PairingNotice.FAILED));
+            @Override public void state(DesktopBackend.EnrollmentState state) {
+                if (state == DesktopBackend.EnrollmentState.WAITING_FOR_DESKTOP) {
+                    runOnUiThread(() -> {
+                        if (!active || epoch != enrollmentEpoch || cancellingEnrollment) return;
+                        enrollmentStarted = true;
+                        render();
+                    });
+                    return;
+                }
+                PairingNotice notice = state == DesktopBackend.EnrollmentState.HARDWARE_UNAVAILABLE
+                    ? PairingNotice.HARDWARE_UNAVAILABLE
+                    : state == DesktopBackend.EnrollmentState.BIOMETRICS_NOT_ENROLLED
+                        ? PairingNotice.BIOMETRICS_NOT_ENROLLED : PairingNotice.FAILED;
+                runOnUiThread(() -> finishEnrollment(epoch, notice));
             }
         };
         try { backend.redeemInvite(invite, identities, completion); }
@@ -1026,12 +1599,13 @@ public final class MainActivity extends Activity {
     private String label(DesktopBackend.State state) {
         switch (state) {
             case WAITING_FOR_DESKTOP: return "请在电脑上点同意";
-            case LOADING_SHARES: return "正在读取共享会话";
+            case LOADING_SHARES: return SharedCatalogueProgress.READING.label;
+            case LAUNCH_READY: return "选择项目和 CLI";
             case MANAGEMENT_READY: return "会话管理已连接";
             case MANAGEMENT_VIEWING: return "原会话已接入";
             case MANAGEMENT_WAITING: return "正在提交管理操作";
             case SHARES_READY: return "共享会话";
-            case CATALOGUE_PREPARING: return "电脑正在准备会话列表";
+            case CATALOGUE_PREPARING: return SharedCatalogueProgress.PREPARING.label;
             case CATALOGUE_READY: return "会话列表（只读）";
             case AWAITING_OBSERVER: return "正在连接会话，请按手机提示确认";
             case OBSERVING: return "会话快照";

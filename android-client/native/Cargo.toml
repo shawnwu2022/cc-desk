@@ -21,6 +21,7 @@ cc-desk-remote-transport = { path = "../../remote/crates/transport" }
 tokio = { version = "=1.52.1", features = ["rt", "sync", "time", "macros"] }
 
 [dev-dependencies]
+cc-desk-remote-transport = { path = "../../remote/crates/transport", features = ["test-only-loopback"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"] }
 
 [target.'cfg(target_os = "android")'.dependencies]

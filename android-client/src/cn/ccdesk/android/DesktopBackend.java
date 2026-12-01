@@ -6,7 +6,7 @@ import java.util.UUID;
 
 /** Internal app contract. No DTO in this file is a wire format or authorization token. */
 interface DesktopBackend {
-    enum State { DISCONNECTED, WAITING_FOR_DESKTOP, LOADING_SHARES, CATALOGUE_PREPARING, SHARES_READY, CATALOGUE_READY, MANAGEMENT_READY, MANAGEMENT_WAITING, MANAGEMENT_VIEWING, AWAITING_OBSERVER, OBSERVING, CONTROLLING, REVOKED, UNAVAILABLE }
+    enum State { DISCONNECTED, WAITING_FOR_DESKTOP, LOADING_SHARES, CATALOGUE_PREPARING, SHARES_READY, CATALOGUE_READY, LAUNCH_READY, MANAGEMENT_READY, MANAGEMENT_WAITING, MANAGEMENT_VIEWING, AWAITING_OBSERVER, OBSERVING, CONTROLLING, REVOKED, UNAVAILABLE }
 
     interface IdentityProvider {
         HardwareIdentity open(UUID localId, HardwareIdentity.Usage usage) throws Exception;
@@ -73,9 +73,11 @@ interface DesktopBackend {
 
     // All callbacks and worker ownership are to be implemented by the real native
     // backend; completion must be checked against the current per-host owner.
+    enum EnrollmentState { WAITING_FOR_DESKTOP, UNAVAILABLE, HARDWARE_UNAVAILABLE, BIOMETRICS_NOT_ENROLLED }
+
     interface EnrollmentCallback {
         void approved(Desktop desktop);
-        void state(State state);
+        void state(EnrollmentState state);
     }
     // Copy only the needed code synchronously; caller zeroizes its invite after return.
     // Verify WSS/WebPKI, the phone-bound desktop signature and exact expected Host

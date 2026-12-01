@@ -34,7 +34,7 @@ pub(crate) use native_management_portfolio::ManagementPortfolio;
 mod native_management_transport;
 #[cfg(all(feature = "remote-observer", windows))]
 #[allow(unused_imports)]
-pub(crate) use native_management_transport::ManagementRenameAdmission;
+pub(crate) use native_management_transport::{ManagementRenameAdmission, WorkbenchReferences};
 
 #[cfg(all(feature = "remote-host", windows))]
 pub(crate) type HostDocumentAdmission<T> = (Arc<DocumentBinding<NativeRun>>, CallerIdentity, T);
@@ -768,7 +768,29 @@ impl NativeRuntime {
         epoch: super::types::WireU64,
         current: impl Fn() -> Result<(), SafeError>,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<Vec<cc_desk_remote_security::session_catalogue::DisplayRow>, SafeError> {
+    ) -> Result<Vec<cc_desk_remote_security::session_catalogue::RetainedCatalogueRow>, SafeError>
+    {
+        self.build_owner_catalogue_for(
+            caller,
+            portfolio,
+            epoch,
+            cc_desk_remote_security::session_catalogue::ListMode::Sessions,
+            current,
+            cancelled,
+        )
+    }
+
+    #[cfg(all(windows, feature = "remote-observer"))]
+    pub(crate) fn build_owner_catalogue_for(
+        &self,
+        caller: &CallerIdentity,
+        portfolio: &ManagementPortfolio,
+        epoch: super::types::WireU64,
+        mode: cc_desk_remote_security::session_catalogue::ListMode,
+        current: impl Fn() -> Result<(), SafeError>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<cc_desk_remote_security::session_catalogue::RetainedCatalogueRow>, SafeError>
+    {
         let check = || {
             current()?;
             self.check_owner_management_portfolio(caller, portfolio)
@@ -783,7 +805,7 @@ impl NativeRuntime {
                 .map_err(|_| error("REMOTE_CATALOGUE_READ_BUDGET"))?;
         }
         let result = snapshot
-            .finish()
+            .finish_retained_for(mode)
             .map_err(|_| error("REMOTE_CATALOGUE_READ_BUDGET"))?;
         check()?;
         Ok(result)

@@ -343,6 +343,57 @@ async fn request<T: for<'de> Deserialize<'de>>(
     point: Option<&[u8; 65]>,
     wire: Value,
 ) -> Result<T, EnrollmentError> {
+    request_inner(
+        origin,
+        address,
+        budget,
+        identity,
+        point,
+        wire,
+        RequestTrust::Public,
+    )
+    .await
+}
+
+#[derive(Clone, Copy)]
+enum RequestTrust {
+    Public,
+    #[cfg(any(test, feature = "test-only-loopback"))]
+    FixtureLoopback,
+}
+
+/// Same admission and request framing, with a publicly known fixture CA restricted to loopback.
+#[cfg(any(test, feature = "test-only-loopback"))]
+#[doc(hidden)]
+pub async fn test_only_enrollment_loopback(
+    origin: &str,
+    address: SocketAddr,
+    budget: Duration,
+    identity: &RelayAdmissionIdentity,
+    point: Option<&[u8; 65]>,
+    wire: Value,
+) -> Result<Value, EnrollmentError> {
+    request_inner(
+        origin,
+        address,
+        budget,
+        identity,
+        point,
+        wire,
+        RequestTrust::FixtureLoopback,
+    )
+    .await
+}
+
+async fn request_inner<T: for<'de> Deserialize<'de>>(
+    origin: &str,
+    address: SocketAddr,
+    budget: Duration,
+    identity: &RelayAdmissionIdentity,
+    point: Option<&[u8; 65]>,
+    wire: Value,
+    trust: RequestTrust,
+) -> Result<T, EnrollmentError> {
     let wire = serde_json::to_string(&wire).map_err(|_| EnrollmentError::Invalid)?;
     if wire.len() > COMMAND_CAP {
         return Err(EnrollmentError::Invalid);
@@ -353,9 +404,14 @@ async fn request<T: for<'de> Deserialize<'de>>(
         .ok_or(EnrollmentError::Invalid)?;
     let mut attempted = false;
     let result = crate::deadline::bounded(deadline, async {
-        let ws = connect_protocol(origin, address, budget, Some(ENROLLMENT_SUBPROTOCOL))
-            .await
-            .map_err(EnrollmentError::Connection)?;
+        let ws = match trust {
+            RequestTrust::Public => {
+                connect_protocol(origin, address, budget, Some(ENROLLMENT_SUBPROTOCOL)).await
+            }
+            #[cfg(any(test, feature = "test-only-loopback"))]
+            RequestTrust::FixtureLoopback => connect_enrollment_fixture(origin, address).await,
+        }
+        .map_err(EnrollmentError::Connection)?;
         let mut ws = admission::admit_with_point(ws, origin, identity, deadline, point)
             .await
             .map_err(EnrollmentError::Connection)?;
@@ -379,6 +435,36 @@ async fn request<T: for<'de> Deserialize<'de>>(
             EnrollmentError::Connection(ConnectError::Deadline)
         })
     })
+}
+
+#[cfg(any(test, feature = "test-only-loopback"))]
+async fn connect_enrollment_fixture(
+    origin: &str,
+    address: SocketAddr,
+) -> Result<admission::AdmittedSocket, ConnectError> {
+    let url = url::Url::parse(origin).map_err(|_| ConnectError::Origin)?;
+    if !address.ip().is_loopback() || url.host_str() != Some("foobar.com") {
+        return Err(ConnectError::Origin);
+    }
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls_pemfile::certs(&mut &include_bytes!("../tests/fixtures/root.pem")[..])
+        .map_err(|_| ConnectError::Transport)?
+    {
+        roots
+            .add(rustls::pki_types::CertificateDer::from(cert))
+            .map_err(|_| ConnectError::Transport)?;
+    }
+    let socket = tokio::net::TcpStream::connect(address)
+        .await
+        .map_err(|_| ConnectError::Transport)?;
+    super::upgrade(
+        origin,
+        rustls::pki_types::ServerName::try_from("foobar.com").expect("fixed fixture name"),
+        socket,
+        super::with_roots(roots),
+        Some(ENROLLMENT_SUBPROTOCOL),
+    )
+    .await
 }
 
 #[derive(Clone, Copy)]

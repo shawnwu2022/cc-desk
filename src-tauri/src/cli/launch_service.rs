@@ -89,15 +89,21 @@ fn prepared_opencode_matches(original: &LaunchRequest, actual: &LaunchRequest, i
 pub(crate) struct ClaudeCatalogueIdentity {
     expected: uuid::Uuid,
     cwd: String,
+    resume: bool,
     project: super::native_projection::scoped_fs::Root,
     state: std::sync::atomic::AtomicU8,
 }
 #[cfg(all(windows, feature = "remote-observer"))]
 impl ClaudeCatalogueIdentity {
     fn new(expected: uuid::Uuid, cwd: &str) -> Option<Self> {
+        Self::for_launch(expected, cwd, false)
+    }
+
+    fn for_launch(expected: uuid::Uuid, cwd: &str, resume: bool) -> Option<Self> {
         Some(Self {
             expected,
             cwd: cwd.to_owned(),
+            resume,
             project: super::native_projection::scoped_fs::Root::open(std::path::Path::new(cwd))
                 .ok()?,
             state: Default::default(),
@@ -124,7 +130,7 @@ impl ClaudeCatalogueIdentity {
             self.state.store(Self::RETIRED, Release);
         } else if cwd == Some(true)
             && event["hook_event_name"] == "SessionStart"
-            && event["source"] == "startup"
+            && event["source"] == if self.resume { "resume" } else { "startup" }
             && event["session_id"].as_str() == Some(self.expected.to_string().as_str())
         {
             let _ = self
@@ -1471,7 +1477,7 @@ impl LaunchService {
         request: &LaunchRequest,
         connect: impl FnOnce(&LaunchStatus) -> Result<OutputRoute<OutputFrame>, SafeError>,
     ) -> Result<LaunchStatus, SafeError> {
-        self.start_admitted_mode(admission, caller, request, connect, None)
+        self.start_admitted_mode(admission, caller, request, connect, None, None)
     }
     #[cfg(all(windows, feature = "remote-host"))]
     pub(crate) fn start_managed_admitted(
@@ -1482,8 +1488,71 @@ impl LaunchService {
         connect: impl FnOnce(&LaunchStatus) -> Result<OutputRoute<OutputFrame>, SafeError>,
         slot: &crate::platform::owned_job_launch::OwnedJobLaunchSlot,
     ) -> Result<LaunchStatus, SafeError> {
-        self.start_admitted_mode(admission, caller, request, connect, Some(slot))
+        self.start_admitted_mode(admission, caller, request, connect, Some(slot), None)
     }
+    #[cfg(all(windows, feature = "remote-observer"))]
+    pub(crate) fn start_workbench_managed(
+        &self,
+        caller: &CallerIdentity,
+        request: &LaunchRequest,
+        connect: impl FnOnce(&LaunchStatus) -> Result<OutputRoute<OutputFrame>, SafeError>,
+        slot: &crate::platform::owned_job_launch::OwnedJobLaunchSlot,
+        check: &dyn Fn() -> Result<(), SafeError>,
+    ) -> Result<LaunchStatus, SafeError> {
+        if !matches!(request.action, LaunchAction::New) || !request.extra_args.is_empty() {
+            return Err(error("REMOTE_LAUNCH_NOT_ALLOWED"));
+        }
+        check()?;
+        self.start_admitted_mode(
+            self.admit_start()?,
+            caller,
+            request,
+            connect,
+            Some(slot),
+            Some(check),
+        )
+    }
+
+    #[cfg(all(windows, feature = "remote-observer"))]
+    pub(crate) fn resume_workbench_managed(
+        &self,
+        caller: &CallerIdentity,
+        original: &LaunchStatus,
+        request: &LaunchRequest,
+        connect: impl FnOnce(&LaunchStatus) -> Result<OutputRoute<OutputFrame>, SafeError>,
+        slot: &crate::platform::owned_job_launch::OwnedJobLaunchSlot,
+        check: &dyn Fn() -> Result<(), SafeError>,
+    ) -> Result<LaunchStatus, SafeError> {
+        if !matches!(request.action, LaunchAction::ResumeId { .. })
+            || !request.extra_args.is_empty()
+        {
+            return Err(error("REMOTE_LAUNCH_NOT_ALLOWED"));
+        }
+        request.validate()?;
+        check()?;
+        let prepared = self.admit_start()?;
+        let next = RunKey {
+            run_id: request.run_id.clone(),
+            generation: request.generation,
+        };
+        self.registry()
+            .claim_workbench_resume(caller, original, &next)?;
+        let result =
+            self.start_admitted_mode(prepared, caller, request, connect, Some(slot), Some(check));
+        if result
+            .as_ref()
+            .is_ok_and(|status| matches!(status.phase, LaunchPhase::Running | LaunchPhase::Exited))
+        {
+            self.registry()
+                .finish_workbench_resume(caller, original, &next, true)?;
+        } else {
+            let _ = self
+                .registry()
+                .finish_workbench_resume(caller, original, &next, false);
+        }
+        result
+    }
+
     fn start_admitted_mode(
         &self,
         mut admission: PreparingStart,
@@ -1494,6 +1563,7 @@ impl LaunchService {
             &crate::platform::owned_job_launch::OwnedJobLaunchSlot,
         >,
         #[cfg(not(all(windows, feature = "remote-host")))] _managed: Option<()>,
+        workbench: Option<&dyn Fn() -> Result<(), SafeError>>,
     ) -> Result<LaunchStatus, SafeError> {
         // The long-lived read guard is acquired only immediately before process
         // construction. Channel/document admission happens before it and may
@@ -1508,12 +1578,14 @@ impl LaunchService {
         let terminal = EnvMap::from([("TERM".into(), "xterm-256color".into())]);
         #[cfg(all(windows, feature = "remote-host"))]
         let managed_claim = RefCell::new(None);
+        let check = || workbench.map_or(Ok(()), |guard| guard());
         let status = self.coordinator.start_routed_with_source(
             caller,
             request,
             || {
                 // Checked inside prepare, so an existing receipt still wins before
                 // this readiness gate, profile I/O or any route construction.
+                check()?;
                 if *self.shutting_down.read() {
                     return Err(error("RUN_SUPERVISOR_STOPPING"));
                 }
@@ -1524,7 +1596,7 @@ impl LaunchService {
                 let legacy = profile
                     .read_legacy(&self.repository.metadata_directory().join("config.json"))?;
                 let inherited = self.inherited_environment()?;
-                freeze_launch(
+                let frozen = freeze_launch(
                     request,
                     &profile,
                     caller,
@@ -1534,7 +1606,19 @@ impl LaunchService {
                         legacy: legacy.as_ref(),
                         observer: None,
                     },
-                )
+                )?;
+                if workbench.is_some()
+                    && (frozen.skip_permissions() == Some(true)
+                        || !frozen.default_args().is_empty()
+                        || frozen
+                            .legacy_default_args()
+                            .is_some_and(|args| !args.trim().is_empty())
+                        || !matches!(frozen.launcher(), crate::cli::profiles::Launcher::Native))
+                {
+                    return Err(error("REMOTE_LAUNCH_PROFILE_UNSAFE"));
+                }
+                check()?;
+                Ok(frozen)
             },
             connect,
             |snapshot| {
@@ -1632,16 +1716,34 @@ impl LaunchService {
                         let overlaid = overlaid.and_then(|next| {
                             #[cfg(all(windows, feature = "remote-observer"))]
                             let next = {
-                                let id = uuid::Uuid::new_v4();
-                                let prepared_identity =
-                                    next.with_claude_catalogue_id(id).and_then(|candidate| {
-                                        let proof = Arc::new(ClaudeCatalogueIdentity::new(
+                                let identity = match &next.request().action {
+                                    LaunchAction::New => Some((uuid::Uuid::new_v4(), false)),
+                                    LaunchAction::ResumeId { native_session_id }
+                                        if workbench.is_some() =>
+                                    {
+                                        uuid::Uuid::parse_str(native_session_id)
+                                            .ok()
+                                            .map(|id| (id, true))
+                                    }
+                                    _ => None,
+                                };
+                                let prepared_identity = identity.and_then(|(id, resume)| {
+                                    let candidate = next.with_claude_catalogue_id(id)?;
+                                    let proof = Arc::new(if resume {
+                                        ClaudeCatalogueIdentity::for_launch(
                                             id,
                                             &next.request().launch_cwd,
-                                        )?);
-                                        prepared.lease.bind_claude_catalogue(proof.clone()).ok()?;
-                                        Some((candidate, proof))
+                                            true,
+                                        )?
+                                    } else {
+                                        ClaudeCatalogueIdentity::new(
+                                            id,
+                                            &next.request().launch_cwd,
+                                        )?
                                     });
+                                    prepared.lease.bind_claude_catalogue(proof.clone()).ok()?;
+                                    Some((candidate, proof))
+                                });
                                 if let Some((candidate, proof)) = prepared_identity {
                                     claude_catalogue = Some(proof);
                                     candidate
@@ -1709,7 +1811,15 @@ impl LaunchService {
                 }
                 #[cfg(all(windows, feature = "remote-host"))]
                 let claimed = if let Some(slot) = managed {
-                    let attempt = slot.start_native(frozen.clone(), admission.begin_creation())?;
+                    let attempt = if let Some(guard) = workbench {
+                        slot.start_native_checked(
+                            frozen.clone(),
+                            admission.begin_creation(),
+                            guard,
+                        )?
+                    } else {
+                        slot.start_native(frozen.clone(), admission.begin_creation())?
+                    };
                     Some(slot.claim_for_native_run(Some(attempt))?)
                 } else {
                     None
@@ -2560,6 +2670,27 @@ mod owned_command_tests {
         let proof = ClaudeCatalogueIdentity::new(id, cwd).unwrap();
         proof.observe(&startup);
         assert_eq!(proof.current().map(|(id, _)| id), Some(id));
+    }
+
+    #[cfg(all(windows, feature = "remote-observer"))]
+    #[test]
+    fn workbench_resume_claude_requires_resume_proof_for_exact_native_id_and_cwd() {
+        let project = tempfile::tempdir().unwrap();
+        let cwd = project.path().to_str().unwrap();
+        let id = uuid::Uuid::new_v4();
+        let proof = ClaudeCatalogueIdentity::for_launch(id, cwd, true).unwrap();
+        let mut hook = serde_json::json!({
+            "hook_event_name": "SessionStart", "source": "startup",
+            "cwd": cwd, "session_id": id.to_string(),
+        });
+        proof.observe(&hook);
+        assert!(proof.current().is_none());
+        hook["source"] = "resume".into();
+        proof.observe(&hook);
+        assert_eq!(proof.current().map(|(id, _)| id), Some(id));
+        hook["session_id"] = uuid::Uuid::new_v4().to_string().into();
+        proof.observe(&hook);
+        assert!(proof.current().is_none());
     }
 
     #[cfg(all(windows, feature = "remote-observer"))]

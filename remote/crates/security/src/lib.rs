@@ -134,3 +134,16 @@ pub use browser_wasm_registration::*;
     any(test, all(target_arch = "wasm32", target_os = "unknown"))
 ))]
 mod browser_grant_config;
+
+pub mod workspace_display;
+
+#[cfg(all(feature = "experimental", not(target_arch = "wasm32")))]
+pub mod workspace_read_channel;
+#[cfg(all(feature = "experimental", not(target_arch = "wasm32")))]
+pub mod workbench_channel;
+#[cfg(all(feature = "experimental", not(target_arch = "wasm32")))]
+pub mod workbench_history;
+#[cfg(all(feature = "experimental", not(target_arch = "wasm32")))]
+pub mod workbench_launch;
+#[cfg(all(feature = "experimental", not(target_arch = "wasm32")))]
+pub mod workspace_rendezvous;

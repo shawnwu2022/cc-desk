@@ -311,19 +311,33 @@ struct Receipt {
     expires_unix_ms: u64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct HostEpochs {
     pub(crate) host_key: u64,
     pub(crate) client_key: u64,
     pub(crate) policy: u64,
     pub(crate) issuer: u64,
 }
+#[derive(Clone, Copy)]
+pub(crate) enum PairingChoice {
+    ReadOnly { share_ordinary: bool },
+    FullAccess,
+}
+impl PairingChoice {
+    pub(crate) fn full_access(self) -> bool {
+        matches!(self, Self::FullAccess)
+    }
+}
+
+pub(super) const FULL_ACCESS_DESCRIPTION: &str = "This device can view projects and sessions, start and manage sessions, and send terminal input through CC Desk until you revoke access. This does not grant Windows administrator access or bypass the CLI's own approvals.";
+
 struct Frozen {
     candidate: VerifiedCandidate,
     scope: Option<SessionScope>,
     public: [u8; 91],
     epochs: HostEpochs,
-    share_ordinary: bool,
+    choice: PairingChoice,
 }
 pub(crate) struct ObserverApproval {
     machine: Arc<ApprovalMachine<Frozen>>,
@@ -335,6 +349,8 @@ pub(crate) struct SignedObserverReceipt {
     pub(crate) tunnel: [u8; 16],
     pub(crate) endpoint_binding: [u8; 32],
     pub(crate) share_ordinary: bool,
+    full_access: bool,
+    epochs: HostEpochs,
     initial_scope: Option<SessionScope>,
     owner: Arc<ApprovalLease>,
     end: Instant,
@@ -367,10 +383,16 @@ impl ObserverApproval {
         admission: Option<&NativeRunAdmission>,
         public: [u8; 91],
         epochs: HostEpochs,
-        share_ordinary: bool,
+        choice: PairingChoice,
     ) -> Result<Self> {
         let scope = exact_scope(admission)?;
-        if share_ordinary && scope.is_some() {
+        if !matches!(
+            choice,
+            PairingChoice::ReadOnly {
+                share_ordinary: false
+            }
+        ) && scope.is_some()
+        {
             return Err(Error::Authority);
         }
         if let Some(scope) = &scope {
@@ -403,13 +425,31 @@ impl ObserverApproval {
                 )
             })
             .unwrap_or_else(|| {
-                if share_ordinary {
+                if choice.full_access() {
+                    FULL_ACCESS_DESCRIPTION.into()
+                } else if matches!(choice, PairingChoice::ReadOnly { share_ordinary: true }) {
                     "Share the unarchived session list from visible local projects until you stop sharing or CC Desk closes. This does not include archived sessions, changes, or terminal input.".into()
                 } else {
                     "No session is shared yet.".into()
                 }
             });
-        let text = format!("Approve this Android device for viewing only?\n\nDevice: {}\nEndpoint: {}\n{}\nRelay: {}", hex(&candidate.relay.phone_id), hex(&candidate.relay.endpoint_binding), scope_text, candidate.origin.as_str());
+        let (question, title) = if choice.full_access() {
+            (
+                "Allow this Android device full access to CC Desk?",
+                "Allow full CC Desk access",
+            )
+        } else {
+            (
+                "Approve this Android device for viewing only?",
+                "Approve view-only Android device",
+            )
+        };
+        let text = format!(
+            "{question}\n\nDevice: {}\nEndpoint: {}\n{scope_text}\nRelay: {}",
+            hex(&candidate.relay.phone_id),
+            hex(&candidate.relay.endpoint_binding),
+            candidate.origin.as_str()
+        );
         DIALOG_ACTIVE
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| Error::Busy)?;
@@ -422,10 +462,10 @@ impl ObserverApproval {
                     scope,
                     public,
                     epochs,
-                    share_ordinary,
+                    choice,
                 },
                 text,
-                "Approve view-only Android device",
+                title,
                 end,
             ),
         })
@@ -508,7 +548,14 @@ impl ObserverApproval {
             request_id: auth.request_id,
             tunnel: candidate.invite.tunnel,
             endpoint_binding: auth.endpoint_binding,
-            share_ordinary: frozen.share_ordinary,
+            share_ordinary: matches!(
+                frozen.choice,
+                PairingChoice::ReadOnly {
+                    share_ordinary: true
+                }
+            ),
+            full_access: frozen.choice.full_access(),
+            epochs: frozen.epochs,
             initial_scope: frozen.scope,
             owner: self.machine.lease.clone(),
             end,

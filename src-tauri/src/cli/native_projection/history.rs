@@ -336,7 +336,7 @@ fn codex_session_names(
         Ok(Some(bytes)) => (bytes, false),
         Ok(None) => return HashMap::new(),
         Err("SOURCE_TOO_LARGE") => {
-            b.retain_history_metadata_incomplete();
+            b.retain_optional_display_sampling(true);
             match c
                 .root
                 .history_jsonl_tail(Path::new("session_index.jsonl"), b)
@@ -348,7 +348,7 @@ fn codex_session_names(
             }
         }
         Err(_) => {
-            b.retain_history_metadata_incomplete();
+            b.retain_optional_display_sampling(true);
             return HashMap::new();
         }
     };
@@ -358,7 +358,7 @@ fn codex_session_names(
             continue;
         }
         let Ok(value) = serde_json::from_slice::<Value>(line) else {
-            b.retain_history_metadata_incomplete();
+            b.retain_optional_display_sampling(true);
             continue;
         };
         let Some(id) = value["id"]
@@ -441,8 +441,7 @@ fn codex_history(
             // 归档状态由代表 rollout 的容器位置决定，必须保留真实相对路径。
             transcript.source_path = path.to_owned();
             // 缓存命中的行若上次只观察到文件前缀，这个事实必须回到来源级标记：
-            let genuine_prompt = transcript.title_priority == Some(TitlePriority::Prompt);
-            finish_display_sampling(&mut transcript, b, genuine_prompt);
+            finish_display_sampling(&mut transcript, b, true);
             return Ok(Some(transcript));
         }
         cache::with_route(cache_route, |cache| cache.forget(&key));
@@ -485,21 +484,22 @@ fn codex_history(
             },
         )
     });
-    let genuine_prompt = transcript.title_priority == Some(TitlePriority::Prompt);
-    finish_display_sampling(&mut transcript, b, genuine_prompt);
+    finish_display_sampling(&mut transcript, b, true);
     Ok(Some(transcript))
 }
 
 // A proven session does not require reading its message body to be listed.
+// Codex checks native automation markers and obtains identity and cwd from session_meta;
+// its prompt is optional display data even when the window ends before the title.
 // Preserve desktop display warnings and fail closed if any identity is uncertain.
-fn finish_display_sampling(transcript: &mut Transcript, budget: &mut Budget, title_observed: bool) {
+fn finish_display_sampling(transcript: &mut Transcript, budget: &mut Budget, display_only: bool) {
     if !transcript.metadata_incomplete {
         return;
     }
     if budget.catalogue_inventory()
         && transcript.cwd.is_some()
         && uuid::Uuid::parse_str(&transcript.id).is_ok_and(|id| !id.is_nil())
-        && title_observed
+        && display_only
     {
         transcript.metadata_incomplete = false;
     } else {
