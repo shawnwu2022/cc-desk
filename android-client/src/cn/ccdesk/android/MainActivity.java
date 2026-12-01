@@ -702,7 +702,9 @@ public final class MainActivity extends Activity {
         private void refreshSelected() {
             if (!canRefreshSelected()) return;
             for (DesktopBackend.Desktop row : rows) {
-                if (canRefreshRow(row)) refreshDesktop(row);
+                if (!canRefreshRow(row)) continue;
+                if (backend.archiveCatalogueRequested(row)) loadArchived(row);
+                else refreshDesktop(row);
             }
         }
 

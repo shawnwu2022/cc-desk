@@ -32,7 +32,7 @@ it('AndroidSessionBrowser_PartialCoverageIsShownWithAndWithoutMatches_002', () =
   expect(main).toContain('设备的配对凭据未验证')
   expect(main).toContain('设备正在读取或连接')
   expect(main).toContain('已读取的标题中没有匹配')
-  expect(main).toContain('if (canRefreshRow(row)) refreshDesktop(row);')
+  expect(main).toContain('if (!canRefreshRow(row)) continue;')
 })
 
 it('AndroidSessionBrowser_AutomaticCatalogueDoesNotAdvertiseAnApproval_003', () => {
@@ -149,4 +149,12 @@ it('automatic catalogue reads preserve an explicit archive request even when it 
   expect(automatic).not.toContain('refreshDesktop(row)')
   const request = backend.slice(backend.indexOf('private void loadShares(Desktop desktop, IdentityProvider keys, boolean archived, boolean management,'), backend.indexOf('private void schedule'))
   expect(request).toMatch(/if \(foreground != null\) \{[\s\S]*\|\| c\.archiveCatalogue \|\| c\.readingProjects\) return;/)
+})
+
+it('uses the visible archive scope for both toolbar and pull-to-refresh', () => {
+  const ui = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
+  expect(ui).toContain('browser::refreshSelected')
+  expect(ui).toContain('this::refreshSelected')
+  const refresh = ui.slice(ui.indexOf('private void refreshSelected()'), ui.indexOf('void refresh()'))
+  expect(refresh).toMatch(/if \(!canRefreshRow\(row\)\) continue;\s*if \(backend\.archiveCatalogueRequested\(row\)\) loadArchived\(row\);\s*else refreshDesktop\(row\);/)
 })
