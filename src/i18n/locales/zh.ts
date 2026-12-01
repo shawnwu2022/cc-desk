@@ -37,6 +37,7 @@ export default {
   remotePairingCopied: "已复制",
   remotePairingSetupHint: "填写中转管理员提供的完整 wss:// 地址。未指定端口时使用 443。管理员授权后，回来再次点「连接中转」。",
   remoteConnections: "远程连接",
+  remoteSettingsLoadFailed: "无法加载远程连接设置。",
   remotePairingUnavailable: "此版本尚不支持原生手机配对。",
   remotePairingTitle: "配对 Android 设备",
   remotePairingObserverHint: "配对后仅可查看。设备通过批准后会保持配对，直至你撤销。",

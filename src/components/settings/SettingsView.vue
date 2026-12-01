@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, h, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, defineComponent, h, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SETTINGS_SECTIONS, useSidebarStore, normalizeSettingsSection } from '@/stores/sidebar'
 import { useAppStore } from '@/stores/app'
@@ -24,6 +24,12 @@ const section = computed(() => normalizeSettingsSection(sidebar.activeSettingsSe
 const RemoteConnectionsView = defineAsyncComponent({
   loader: () => import('@/components/remote/RemoteConnectionsView.vue'),
   loadingComponent: () => h(LoadingState, { label: t('loading'), 'data-remote-settings-loading': '' }),
+  errorComponent: defineComponent({
+    inheritAttrs: false,
+    setup: () => () => h(InlineNotice, {
+      kind: 'warning', message: t('remoteSettingsLoadFailed'), 'data-remote-settings-load-error': '',
+    }),
+  }),
   delay: 0,
 })
 const remoteVisited = ref(false)

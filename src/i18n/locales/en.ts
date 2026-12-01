@@ -37,6 +37,7 @@ export default {
   remotePairingCopied: "Copied",
   remotePairingSetupHint: "Use the exact wss:// address your relay administrator gave you. HTTPS uses port 443 unless an explicit port is in the address. After the administrator authorizes this computer, click Connect again.",
   remoteConnections: "Remote Connections",
+  remoteSettingsLoadFailed: "Could not load Remote Connections.",
   remotePairingUnavailable: "Native phone pairing is not available in this build.",
   remotePairingTitle: "Pair an Android device",
   remotePairingObserverHint: "Paired devices can view only. An approved device stays paired until you revoke it.",
