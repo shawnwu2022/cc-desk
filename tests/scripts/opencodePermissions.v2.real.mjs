@@ -29,6 +29,7 @@ Object.assign(env, {
   OPENCODE_DISABLE_EXTERNAL_SKILLS: 'true',
   OPENCODE_DISABLE_PROJECT_CONFIG: 'true',
   OPENCODE_PURE: 'true',
+  OPENCODE_PASSWORD: password,
   OPENCODE_SERVER_USERNAME: 'opencode',
   OPENCODE_SERVER_PASSWORD: password,
 })
@@ -50,13 +51,13 @@ server.stdout.on('data', chunk => {
 const closed = new Promise(resolve => server.once('close', code => { exit = code; resolve() }))
 server.once('error', error => { exit = error.code })
 
-async function request(route, { method = 'GET', data, timeout = 2500 } = {}) {
+async function request(route, { method = 'GET', data, timeout = 2500, authenticated = true } = {}) {
   const response = await fetch(origin + route, {
     method,
     redirect: 'error',
     signal: AbortSignal.timeout(timeout),
     headers: {
-      Authorization: 'Basic ' + Buffer.from('opencode:' + password).toString('base64'),
+      ...(authenticated ? { Authorization: 'Basic ' + Buffer.from('opencode:' + password).toString('base64') } : {}),
       'Content-Type': 'application/json',
       Accept: 'application/json',
     },
@@ -119,6 +120,7 @@ try {
   const one = ask(a, 'repeatable')
   ask(b, 'other')
   const pa = await expectCount(a, 2), pb = await expectCount(b, 1)
+  assert.equal((await request(endpoint(a), { authenticated: false })).status, 401, 'session approvals require authentication')
   const accepted = pa.find(row => row.resources?.includes('repeatable'))
   const other = pa.find(row => row.resources?.includes('unused'))
   assert(accepted && other && accepted.id !== other.id)
