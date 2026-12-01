@@ -58,6 +58,7 @@ public final class MainActivity extends Activity {
     private DesktopStore store;
     private NativeDesktopBackend backend;
     private boolean restoringDevices;
+    private UUID recheckingSavedDesktop;
     private boolean pairingPending;
     private boolean enrollmentStarted;
     private boolean cancellingEnrollment;
@@ -406,8 +407,13 @@ public final class MainActivity extends Activity {
                 DesktopBackend.State state = backend.state(row);
                 home.status(card, deviceStatus(state, row.localId), isEngaged(state));
             } else {
-                home.status(card, "已保存 · 配对凭据尚未验证", false);
+                boolean checking = restoringDevices || row.localId.equals(recheckingSavedDesktop);
+                home.status(card, checking ? "正在验证本机配对凭据…" : "已保存 · 配对凭据尚未验证", checking);
                 home.body(card, "凭据验证前无法查看远程会话。", 15);
+                if (backend != null && !checking) {
+                    home.action(card, "重新验证配对凭据", false, () -> retrySavedDesktop(row))
+                        .setEnabled(recheckingSavedDesktop == null);
+                }
             }
             if (canUseDesktop(row) && backend.state(row) != DesktopBackend.State.REVOKED) {
                 home.action(card, "查看会话", true, () -> {
@@ -463,6 +469,18 @@ public final class MainActivity extends Activity {
             }
             home.action(card, "添加电脑", true, this::showPairingOptions).setEnabled(backend != null);
         }
+    }
+
+    private void retrySavedDesktop(DesktopBackend.Desktop desktop) {
+        if (!active || !projectionForeground || backend == null || restoringDevices
+                || recheckingSavedDesktop != null || canUseDesktop(desktop)) return;
+        recheckingSavedDesktop = desktop.localId;
+        render();
+        backend.recheckSavedDesktop(desktop, identities, () -> {
+            recheckingSavedDesktop = null;
+            if (active && !showingSessions && !showingProjects && !showingSettings)
+                render();
+        });
     }
 
     private void showDeviceSettings(DesktopBackend.Desktop desktop, String name, android.view.View anchor) {

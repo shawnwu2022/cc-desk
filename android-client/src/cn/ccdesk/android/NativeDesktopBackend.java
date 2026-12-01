@@ -136,29 +136,52 @@ final class NativeDesktopBackend implements DesktopBackend {
         executor.execute(() -> {
             for (Desktop desktop : candidates) {
                 if (closed.get()) return;
-                NativeKeystoreBridge facade = null;
-                try {
-                    HardwareIdentity endpoint = keys.open(desktop.localId, HardwareIdentity.Usage.ENDPOINT);
-                    HardwareIdentity relay = keys.open(desktop.localId, HardwareIdentity.Usage.RELAY);
-                    HardwareIdentity approval = keys.open(desktop.localId, HardwareIdentity.Usage.APPROVAL);
-                    facade = new NativeKeystoreBridge(activity, desktop.localId, endpoint, relay, approval);
-                    String verified = nativeReadPairedHostId(facade, localId(desktop.localId),
-                        desktop.relay.toString(), endpoint.spki(), relay.spki(), approval.spki());
-                    if (desktop.hostId.equals(verified)) {
-                        paired.putIfAbsent(desktop.localId, new Connection(desktop, 0, null));
-                        changed();
-                    }
-                } catch (Exception | LinkageError denied) {
-                    // 未验签或本地硬件钥匙不匹配：不从 UI 元数据恢复。
-                } finally {
-                    if (facade != null) facade.close();
-                }
+                verifySavedDesktop(desktop, keys);
             }
             restoreInterrupted(keys);
             activity.runOnUiThread(() -> {
                 if (!closed.get() && !activity.isDestroyed()) completed.run();
             });
         });
+    }
+
+    void recheckSavedDesktop(Desktop desktop, IdentityProvider keys, Runnable completed) {
+        if (closed.get()) return;
+        executor.execute(() -> {
+            if (closed.get()) return;
+            try {
+                if (!verified(desktop) && store.read().stream().anyMatch(row ->
+                        row.localId.equals(desktop.localId) && row.hostId.equals(desktop.hostId)
+                        && row.relay.equals(desktop.relay))) {
+                    verifySavedDesktop(desktop, keys);
+                }
+            } catch (java.io.IOException ignored) {
+                // An unreadable index does not authenticate this device.
+            }
+            activity.runOnUiThread(() -> {
+                if (!closed.get() && !activity.isDestroyed()) completed.run();
+            });
+        });
+    }
+
+    private void verifySavedDesktop(Desktop desktop, IdentityProvider keys) {
+        NativeKeystoreBridge facade = null;
+        try {
+            HardwareIdentity endpoint = keys.open(desktop.localId, HardwareIdentity.Usage.ENDPOINT);
+            HardwareIdentity relay = keys.open(desktop.localId, HardwareIdentity.Usage.RELAY);
+            HardwareIdentity approval = keys.open(desktop.localId, HardwareIdentity.Usage.APPROVAL);
+            facade = new NativeKeystoreBridge(activity, desktop.localId, endpoint, relay, approval);
+            String verified = nativeReadPairedHostId(facade, localId(desktop.localId),
+                desktop.relay.toString(), endpoint.spki(), relay.spki(), approval.spki());
+            if (!closed.get() && desktop.hostId.equals(verified)) {
+                paired.putIfAbsent(desktop.localId, new Connection(desktop, 0, null));
+                changed();
+            }
+        } catch (Exception | LinkageError denied) {
+            // 未验签或本地硬件钥匙不匹配：不从 UI 元数据恢复。
+        } finally {
+            if (facade != null) facade.close();
+        }
     }
 
     private void restoreInterrupted(IdentityProvider keys) {

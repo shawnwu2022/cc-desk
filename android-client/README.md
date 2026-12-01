@@ -135,6 +135,9 @@ Selecting one requests that exact share and waits for desktop readiness and
 native presence approval before showing plain authenticated Observer text.
 Cancel retires the matching native share and view and clears transient data;
 restoring paired metadata does not restore any expired view or grant.
+If local verification of a saved device was temporarily unavailable, its device
+card can recheck the original receipt and existing hardware keys. This does not
+re-pair the device, start a network request, or restore a session grant.
 
 ## Controller ABI 3
 

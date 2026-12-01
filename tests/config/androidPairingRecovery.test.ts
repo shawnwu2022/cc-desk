@@ -34,3 +34,15 @@ it('AndroidPairing_CancelWaitsForTheWorkerAndPreservesAnAlreadyCommittedResult_0
   expect(cancelWorker).toMatch(/dispatch\.cancelBeforeSend\(\);\s*executor\.execute\(\(\) -> \{[\s\S]*Attempt attempt = pending;\s*if \(attempt == null \|\| attempt\.dispatch != dispatch\) return;[\s\S]*recovery\.remove\(attempt\.id\);[\s\S]*cancelPending\(\);[\s\S]*completion\.accept\(removed\)/)
   expect(journal).toMatch(/target\.delete\(\);[\s\S]*!base\.exists\(\)[\s\S]*"\.new"[\s\S]*"\.bak"/)
 })
+
+it('rechecks only the selected saved device after initial local verification failed', () => {
+  const cards = activity.slice(activity.indexOf('private void renderDevices'), activity.indexOf('private void showDeviceSettings'))
+  expect(cards).toContain('retrySavedDesktop(row)')
+  const retry = activity.slice(activity.indexOf('private void retrySavedDesktop'), activity.indexOf('private void showDeviceSettings'))
+  expect(retry).toMatch(/restoringDevices[\s\S]*canUseDesktop\(desktop\)/)
+  expect(retry).toMatch(/backend\.recheckSavedDesktop\(desktop, identities,/)
+  const worker = backend.slice(backend.indexOf('    void recheckSavedDesktop'), backend.indexOf('    private void restoreInterrupted'))
+  expect(worker).toContain('verifySavedDesktop(desktop, keys)')
+  expect(worker).toMatch(/keys\.open\(desktop\.localId,[\s\S]*nativeReadPairedHostId[\s\S]*desktop\.hostId\.equals\(verified\)[\s\S]*paired\.putIfAbsent/)
+  expect(worker).not.toMatch(/restoreInterrupted|recovery\.promote|nativeBeginPairing|loadShares|keys\.create/)
+})
