@@ -7,6 +7,7 @@ import { TerminalClient } from '../../../remote/ui-terminal/src/client'
 import AppButton from '@/components/ui/AppButton.vue'
 import type { TerminalConnectionSource } from '../../../remote/ui-terminal/src/connectionSource'
 import type { browserReconnectSession, BrowserRetryState } from '../../../remote/ui-terminal/src/browserReconnect'
+import '../../../remote/ui-terminal/src/terminal.css'
 type RetryOwner = ReturnType<typeof browserReconnectSession>
 const props = defineProps<{ source?: TerminalConnectionSource; reconnectSession?: (signal: AbortSignal) => Promise<RetryOwner | undefined> }>()
 const { t } = useI18n()
@@ -19,18 +20,25 @@ let owned: Owned | undefined, client: TerminalClient | undefined
 const retryOptIn = ref(false), trialAttempted = ref(false), cancelling = ref(false)
 const retryState = ref<BrowserRetryState>('New'), localDeadline = ref<number>(), replacements = ref(0)
 const connected = computed(() => !retryOptIn.value || retryState.value === 'Connected')
-let retirementUnknown = false
+let retirementUnknown = false, renderedGeneration = 0
 let observeTimer: ReturnType<typeof setTimeout> | undefined, openingWork: Promise<void> | undefined
 function stopObserve() { if (observeTimer) clearTimeout(observeTimer); observeTimer = undefined }
 function observeRetry() {
   stopObserve()
   if(disposed || owned?.kind !== 'reconnect') return
   const observation=owned.owner.observe()
-  retryState.value=observation.state; localDeadline.value=observation.localDeadline; replacements.value=observation.replacements
+  if(observation.state==='Connected' && client && observation.client===client &&
+    client.phase==='Synced' && Number.isSafeInteger(observation.generation) && observation.generation>renderedGeneration) {
+    output.value?.replaceChildren(client.render(document) as HTMLElement)
+    renderedGeneration=observation.generation
+    state.value='Synced'
+  }
+  retryState.value=observation.state==='Connected' && !isRenderedGeneration(observation) ? 'Connecting' : observation.state
+  localDeadline.value=observation.localDeadline; replacements.value=observation.replacements
   role.value=observation.role ?? 'Viewer'
   if(observation.state==='Unknown') state.value='Uncertain'
   else if(observation.state==='Closed') state.value='Locked'
-  if(!['Closed','Unknown'].includes(observation.state)) observeTimer=setTimeout(observeRetry,100)
+  if(!['Closed','Unknown'].includes(observation.state)) observeTimer=setTimeout(pollRetry,100)
 }
 async function retire(value: Owned) {
   try {
@@ -38,12 +46,26 @@ async function retire(value: Owned) {
     else {await value.owner.close();await value.owner.waitClosed()}
   } catch(error) {retirementUnknown=true;throw error}
 }
-function currentlyConnected(){return owned?.kind !== 'reconnect' || owned.owner.observe().state === 'Connected'}
+function isRenderedGeneration(observation: ReturnType<RetryOwner['observe']>) {
+  return !!client && observation.client===client && renderedGeneration>0 && observation.generation===renderedGeneration
+}
+function currentlyConnected() {
+  if(owned?.kind!=='reconnect') return true
+  const observation=owned.owner.observe()
+  return observation.state==='Connected' && isRenderedGeneration(observation)
+}
+function pollRetry() {
+  try { observeRetry() } catch {
+    retryState.value='Retiring'
+    state.value='Unavailable'
+    void disconnectTo('Unavailable')
+  }
+}
 let disposed = false, epoch = 0
 let opening: AbortController | undefined
 async function close() {
   if(state.value==='ViewOnly')output.value?.replaceChildren()
-  epoch++; opening?.abort(); stopObserve(); client?.disconnect()
+  epoch++; opening?.abort(); stopObserve(); renderedGeneration=0; client?.disconnect()
   const value=owned, pending=openingWork
   // 先关闭父门，再等仍在取得或启动的原 owner；迟到结果也由 acquire 原路收口。
   const closing=value ? retire(value) : Promise.resolve()
@@ -51,10 +73,11 @@ async function close() {
   if (owned === value) { owned=undefined; client=undefined; role.value='Viewer' }
   if(retirementUnknown || results[0]?.status==='rejected') throw Error('remote retirement uncertain')
 }
-async function disconnect() {
+function disconnect() { return disconnectTo('Locked') }
+async function disconnectTo(nextState: 'Locked' | 'Unavailable') {
   if(cancelling.value) return
   cancelling.value=true; inputStatus.value=''
-  try { await close(); if(!disposed){state.value='Locked';output.value?.replaceChildren()} }
+  try { await close(); if(!disposed){state.value=nextState;output.value?.replaceChildren()} }
   catch { if(!disposed) state.value='Uncertain' }
   finally { cancelling.value=false }
 }
@@ -72,7 +95,7 @@ async function acquire(current: number) {
     try {
       const original=await owner.start()
       if(disposed || current!==epoch || signal.aborted){await retire(value);return}
-      client=original;role.value=owner.observe().role ?? 'Viewer';observeRetry()
+      client=original;observeRetry()
     } catch(error) {await retire(value);throw error}
   } else {
     const source=props.source
@@ -102,6 +125,7 @@ async function refresh() {
       try {await openingWork} finally {openingWork=undefined;opening=undefined}
       if(disposed || current!==epoch) return
       if(!client){state.value='Locked';return}
+      if(owned?.kind==='reconnect') return
     }
     if(!currentlyConnected()) return
     await client.snapshot()

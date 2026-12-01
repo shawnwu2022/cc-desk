@@ -153,6 +153,17 @@ impl ClaudeCatalogueIdentity {
     }
 }
 
+#[cfg(all(windows, feature = "remote-observer"))]
+fn claude_catalogue_seed(action: &LaunchAction) -> Option<(uuid::Uuid, bool)> {
+    match action {
+        LaunchAction::New => Some((uuid::Uuid::new_v4(), false)),
+        LaunchAction::ResumeId { native_session_id } => uuid::Uuid::parse_str(native_session_id)
+            .ok()
+            .map(|id| (id, true)),
+        _ => None,
+    }
+}
+
 struct OpencodeDatabaseProbe {
     output: String,
     flavor: ApiFlavor,
@@ -1716,17 +1727,7 @@ impl LaunchService {
                         let overlaid = overlaid.and_then(|next| {
                             #[cfg(all(windows, feature = "remote-observer"))]
                             let next = {
-                                let identity = match &next.request().action {
-                                    LaunchAction::New => Some((uuid::Uuid::new_v4(), false)),
-                                    LaunchAction::ResumeId { native_session_id }
-                                        if workbench.is_some() =>
-                                    {
-                                        uuid::Uuid::parse_str(native_session_id)
-                                            .ok()
-                                            .map(|id| (id, true))
-                                    }
-                                    _ => None,
-                                };
+                                let identity = claude_catalogue_seed(&next.request().action);
                                 let prepared_identity = identity.and_then(|(id, resume)| {
                                     let candidate = next.with_claude_catalogue_id(id)?;
                                     let proof = Arc::new(if resume {
@@ -2690,6 +2691,64 @@ mod owned_command_tests {
         assert_eq!(proof.current().map(|(id, _)| id), Some(id));
         hook["session_id"] = uuid::Uuid::new_v4().to_string().into();
         proof.observe(&hook);
+        assert!(proof.current().is_none());
+    }
+
+    #[cfg(all(windows, feature = "remote-observer"))]
+    #[test]
+    fn local_claude_resume_id_requires_the_existing_resume_proof() {
+        let project = tempfile::tempdir().unwrap();
+        let cwd = project.path().to_str().unwrap();
+        let expected = uuid::Uuid::new_v4();
+        let action = LaunchAction::ResumeId {
+            native_session_id: expected.to_string(),
+        };
+        let (id, resume) = claude_catalogue_seed(&action).unwrap();
+        assert_eq!((id, resume), (expected, true));
+        assert!(claude_catalogue_seed(&LaunchAction::ResumePicker {
+            scope: super::super::types::ResumeScope::CurrentProject,
+        })
+        .is_none());
+        assert!(claude_catalogue_seed(&LaunchAction::Raw { argv: vec![] }).is_none());
+
+        use crate::observer_registry::{ObserverDelivery, ObserverRegistry, ObserverRun};
+        let proof = Arc::new(ClaudeCatalogueIdentity::for_launch(id, cwd, resume).unwrap());
+        let observers = Arc::new(ObserverRegistry::new());
+        let lease = observers
+            .lease(
+                ObserverRun {
+                    run_id: format!("run-{}", uuid::Uuid::new_v4().simple()),
+                    generation: 1,
+                },
+                ObserverDelivery::native("main"),
+                Arc::new(|| true),
+            )
+            .unwrap();
+        lease.bind_claude_catalogue(proof.clone()).unwrap();
+        let mut event = serde_json::json!({
+            "hook_event_name": "SessionStart", "source": "startup",
+            "cwd": cwd, "session_id": id.to_string(),
+        });
+        let bytes = |value: &serde_json::Value| serde_json::to_vec(value).unwrap();
+        observers
+            .accept_event(lease.binding(), "startup", &bytes(&event))
+            .unwrap();
+        assert!(proof.current().is_none());
+        event["source"] = "resume".into();
+        let mut stale = lease.binding().clone();
+        stale.run.generation += 1;
+        assert!(observers
+            .accept_event(&stale, "resume", &bytes(&event))
+            .is_err());
+        assert!(proof.current().is_none());
+        observers
+            .accept_event(lease.binding(), "resume", &bytes(&event))
+            .unwrap();
+        assert_eq!(proof.current().map(|(id, _)| id), Some(expected));
+        event["cwd"] = "another-project".into();
+        observers
+            .accept_event(lease.binding(), "conflict", &bytes(&event))
+            .unwrap();
         assert!(proof.current().is_none());
     }
 

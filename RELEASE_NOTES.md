@@ -4,6 +4,15 @@
 
 <!-- Generated from docs/release-notes.json by node scripts/release-notes.js docs. -->
 
+## [0.28.0-rc.18]
+
+Workbench and remote connection fixes
+
+- Android restores project reads on returning to the app, returns to the previous tab from Settings, and offers code entry when camera permission is denied.
+- Windows tracks verifiable Claude resumes started by explicit ID and allows a brief wait for a busy history reader.
+- Standalone browser pages follow system appearance, and terminal input waits for a fresh frame after reconnecting.
+- Test channel only. Use matching Windows and Android builds. Physical handset and production relay acceptance were not performed.
+
 ## [0.28.0-rc.17]
 
 Faster shared sessions

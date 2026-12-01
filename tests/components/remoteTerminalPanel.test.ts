@@ -222,3 +222,94 @@ it('BrowserRetryEntry_WaitingNeverSendsFromOldSyncedScreen_022', async()=>{
   expect(view.get('[data-remote-disconnect]').attributes('disabled')).toBeUndefined()
  } finally {view.unmount();await flushPromises();vi.useRealTimers()}
 })
+it('BrowserRetryEntry_ReusesTheSnapshotInstalledByStart_023', async () => {
+ const client = { phase: 'Synced', snapshot: vi.fn(async () => {}), render: () => document.createElement('pre'), disconnect: vi.fn() }
+ const owner = {
+  start: async () => client,
+  close: async () => {},
+  waitClosed: async () => {},
+  observe: () => ({ state: 'Connected', generation: 1, replacements: 0, localDeadline: Date.now() + 60000, client, role: 'Controller' }),
+ }
+ view = mount(RemoteTerminalPanel, { props: { reconnectSession: (async () => owner) as any }, global: { plugins: [createI18n({ legacy: false, locale: 'en', messages: { en, zh } })] } })
+ await view.get('[data-remote-retry-optin]').setValue(true)
+ await view.get('[data-remote-refresh]').trigger('click')
+ await flushPromises()
+ expect(view.find('.remote-output pre').exists()).toBe(true)
+ expect(client.snapshot).not.toHaveBeenCalled()
+})
+
+it('BrowserRetryEntry_RendersTheReplacementGenerationWithoutManualRefresh_024', async () => {
+ vi.useFakeTimers()
+ let state = 'Connected'
+ let generation = 1
+ const client = {
+  phase: 'Synced', snapshot: vi.fn(async () => {}), disconnect: vi.fn(),
+  render() {
+   const frame = document.createElement('pre')
+   frame.textContent = 'Snapshot for generation ' + generation
+   return frame
+  },
+ }
+ const owner = {
+  start: async () => client,
+  close: async () => {},
+  waitClosed: async () => {},
+  observe: () => ({ state, generation, replacements: generation - 1, localDeadline: Date.now() + 60000, client, role: 'Controller' }),
+ }
+ view = mount(RemoteTerminalPanel, { props: { reconnectSession: (async () => owner) as any }, global: { plugins: [createI18n({ legacy: false, locale: 'en', messages: { en, zh } })] } })
+ try {
+  await view.get('[data-remote-retry-optin]').setValue(true)
+  await view.get('[data-remote-refresh]').trigger('click')
+  await flushPromises()
+  expect(view.get('.remote-output').text()).toBe('Snapshot for generation 1')
+  state = 'Waiting'
+  await vi.advanceTimersByTimeAsync(100)
+  generation = 2
+  state = 'Connected'
+  await vi.advanceTimersByTimeAsync(100)
+  expect(view.get('.remote-output').text()).toBe('Snapshot for generation 2')
+ } finally {
+  view.unmount()
+  await flushPromises()
+  vi.useRealTimers()
+ }
+})
+
+it('BrowserRetryEntry_RejectsInputUntilTheReplacementFrameIsVisible_025', async () => {
+ vi.useFakeTimers()
+ let generation = 1
+ const client = {
+  phase: 'Synced', snapshot: vi.fn(async () => {}), disconnect: vi.fn(), cursor: vi.fn(),
+  render: vi.fn(() => {
+   if (generation === 2) throw Error('frame cannot be rendered')
+   return document.createElement('pre')
+  }),
+ }
+ const owner = {
+  start: async () => client,
+  close: vi.fn(async () => {}),
+  waitClosed: vi.fn(async () => { throw Error('retirement unconfirmed') }),
+  observe: () => ({ state: 'Connected', generation, replacements: generation - 1, localDeadline: Date.now() + 60000, client, role: 'Controller' }),
+ }
+ view = mount(RemoteTerminalPanel, { props: { reconnectSession: (async () => owner) as any }, global: { plugins: [createI18n({ legacy: false, locale: 'en', messages: { en, zh } })] } })
+ try {
+  await view.get('[data-remote-retry-optin]').setValue(true)
+  await view.get('[data-remote-refresh]').trigger('click')
+  await flushPromises()
+  await view.get('[data-remote-input]').setValue('do not replay')
+  generation = 2
+  await view.get('[data-remote-send]').trigger('click')
+  expect(client.cursor).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(100)
+  await flushPromises()
+  expect(owner.close).toHaveBeenCalledOnce()
+  expect(owner.waitClosed).toHaveBeenCalledOnce()
+  expect(view.text()).toContain('uncertain')
+  expect(view.find('[data-remote-send]').exists()).toBe(false)
+ } finally {
+  view.unmount()
+  view = undefined
+  await flushPromises()
+  vi.useRealTimers()
+ }
+})

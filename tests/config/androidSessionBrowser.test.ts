@@ -12,13 +12,13 @@ it('AndroidSessionBrowser_RefreshKeepsSearchMountedAndKeepsAccessGates_001', () 
   expect(home.includes('WindowInsets.Type.ime()')).toBe(true)
 })
 
-it('AndroidSessionBrowser_RecreationSavesOnlyNavigationFlags_002', () => {
+it('AndroidSessionBrowser_RecreationSavesOnlyNavigationState_002', () => {
   const main = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
   expect(main).toMatch(/showingSettings = state != null && state\.getBoolean\(HOME_SETTINGS, false\)/)
   expect(main).toMatch(/showingProjects = !showingSettings && state != null && state\.getBoolean\(HOME_PROJECTS, false\)/)
   expect(main).toMatch(/showingSessions = !showingSettings && !showingProjects && \(state == null \|\| state\.getBoolean\(HOME_SESSIONS, true\)\)/)
   const save = main.match(/void onSaveInstanceState\(Bundle state\) \{([^}]+)\}/)?.[1]
-  expect(save?.trim().replace(/\s+/g, ' ')).toBe('super.onSaveInstanceState(state); state.putBoolean(HOME_SESSIONS, showingSessions); state.putBoolean(HOME_SETTINGS, showingSettings); state.putBoolean(HOME_PROJECTS, showingProjects);')
+  expect(save?.trim().replace(/\s+/g, ' ')).toBe('super.onSaveInstanceState(state); state.putBoolean(HOME_SESSIONS, showingSessions); state.putBoolean(HOME_SETTINGS, showingSettings); if (showingSettings) state.putString(HOME_SETTINGS_RETURN, settingsReturn.name()); state.putBoolean(HOME_PROJECTS, showingProjects);')
   expect(main).toContain('search.setSaveEnabled(false)')
   expect(main).toContain('FLAG_SECURE')
 })
@@ -47,4 +47,20 @@ it('AndroidSessionBrowser_RelayWithoutRouteDoesNotPretendTheSessionListIsEmpty',
   const legacy = owner.slice(owner.indexOf('let selection = rt.block_on(async'))
   expect(legacy).not.toContain('Phase::Offers(vec![],')
   expect(owner).toMatch(/matches!\(&first, Some\(Ok\(PhoneShareResponse::SharesEmpty \{ \.\. \}\)\)\)[\s\S]*?provider\.retire\(\)[\s\S]*?publish\(&p, &stop, Phase::CataloguePreparing\)/)
+})
+
+it('AndroidSessionBrowser_SystemRecolorReusesOnlyLiveMatchingWorkbenchState', () => {
+  const main = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
+  const change = main.slice(main.indexOf('public void onConfigurationChanged('), main.indexOf('protected void onSaveInstanceState'))
+  expect(change).toMatch(/active && projectionForeground && showingSessions && lastHomeSessions/)
+  expect(change).toContain('home.root.isAttachedToWindow()')
+  expect(change).toContain('renderWithPaletteSource(previous)')
+  const workbench = main.slice(main.indexOf('class WorkbenchScope'), main.indexOf('private void toggleSearch()'))
+  expect(workbench).toContain('!canUseDesktop(row) || backend.state(row) != DesktopBackend.State.CATALOGUE_READY')
+  expect(workbench).toContain('!archived.equals(other.archived)')
+  expect(main).toContain('scope.matches(paletteSource.renderedScope)')
+  expect(workbench).toContain('filter = restore.filter')
+  expect(workbench).toContain('search.setText(restore.search.getText().toString())')
+  expect(main).toContain('expectedScope.matches(workbenchScope(browser.rows))')
+  expect(main).toContain('if (wasDark != useDarkPalette()) recreate()')
 })

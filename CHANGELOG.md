@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [0.28.0-rc.18] - 2026-12-01
+
+### Fixed
+
+- Android distinguishes a desktop project catalogue that is still preparing from a failed read, and starts a fresh project read safely after returning to the foreground.
+- Android Settings returns to the previous tab. If camera permission is denied, pairing offers manual code entry.
+- A verified Windows Claude resume by explicit ID can provide current run status to authorized Workbench clients. Interactive picking and ambiguous older run ownership remain unchanged.
+- History requests can wait briefly when a background scan owns the slot. Sharing permissions and file-format support are unchanged.
+- The browser terminal shows the current frame before accepting input on reconnect. Both standalone browser pages follow system appearance.
+- Desktop project controls toggle correctly, and the project open-session count no longer repeats full session scans.
+
+### Validation scope
+
+- This is a test release, not completion of the full audit. Physical handset and production relay acceptance were not performed. No mobile end-to-end speedup is claimed.
+
 ## [0.28.0-rc.17] - 2026-12-01
 
 ### Improved

@@ -22,6 +22,7 @@ import java.util.UUID;
 public final class MainActivity extends Activity {
     private static final String HOME_SESSIONS = "home.sessions";
     private static final String HOME_SETTINGS = "home.settings";
+    private static final String HOME_SETTINGS_RETURN = "home.settingsReturn";
     private static final String HOME_PROJECTS = "home.projects";
     private static final String APPEARANCE = "appearance";
     private static final long ORDINARY_RETRY_MS = 5 * 60_000L;
@@ -33,10 +34,15 @@ public final class MainActivity extends Activity {
     private SessionBrowser sessionBrowser;
     private boolean showingSessions;
     private boolean showingSettings;
+    private enum SettingsReturn { DEVICES, SESSIONS, PROJECTS }
+    private SettingsReturn settingsReturn = SettingsReturn.SESSIONS;
     private boolean showingProjects;
     private DesktopBackend.Desktop projectDesktop;
     private MobileAppearance appearance;
     private boolean projectionForeground;
+    private boolean projectForegroundReady;
+    private boolean initialProjectRead;
+    private long projectForegroundEpoch;
     private AlertDialog transcriptDialog;
     private DesktopBackend.Desktop transcriptDesktop;
     private final java.util.Set<UUID> initialSessionLoads = new java.util.HashSet<>();
@@ -80,6 +86,11 @@ public final class MainActivity extends Activity {
             : android.R.style.Theme_Material_Light_NoActionBar);
         super.onCreate(state);
         showingSettings = state != null && state.getBoolean(HOME_SETTINGS, false);
+        if (showingSettings) {
+            String saved = state.getString(HOME_SETTINGS_RETURN, SettingsReturn.SESSIONS.name());
+            if (SettingsReturn.DEVICES.name().equals(saved)) settingsReturn = SettingsReturn.DEVICES;
+            else if (SettingsReturn.PROJECTS.name().equals(saved)) settingsReturn = SettingsReturn.PROJECTS;
+        }
         showingProjects = !showingSettings && state != null && state.getBoolean(HOME_PROJECTS, false);
         showingSessions = !showingSettings && !showingProjects && (state == null || state.getBoolean(HOME_SESSIONS, true));
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -120,14 +131,18 @@ public final class MainActivity extends Activity {
             controlPanel.applyAppearance(dark);
             return;
         }
+        SessionBrowser previous = active && projectionForeground && showingSessions && lastHomeSessions
+            && home.root.isAttachedToWindow() && java.util.Objects.equals(lastHomeSelection, selected)
+            ? sessionBrowser : null;
         lastHomeSessions = false;
-        render();
+        renderWithPaletteSource(previous);
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putBoolean(HOME_SESSIONS, showingSessions);
         state.putBoolean(HOME_SETTINGS, showingSettings);
+        if (showingSettings) state.putString(HOME_SETTINGS_RETURN, settingsReturn.name());
         state.putBoolean(HOME_PROJECTS, showingProjects);
     }
 
@@ -142,7 +157,9 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
 
-    private void render() {
+    private void render() { renderWithPaletteSource(null); }
+
+    private void renderWithPaletteSource(SessionBrowser paletteSource) {
         if (transcriptDesktop != null && (!showingSessions || !projectionForeground ||
             !canUseDesktop(transcriptDesktop) || backend.state(transcriptDesktop) != DesktopBackend.State.CATALOGUE_READY))
             closeTranscript();
@@ -154,8 +171,9 @@ public final class MainActivity extends Activity {
         sessionBrowser = null;
         managementViewports.clear();
         RemoteHomeView previous = home;
-        int scrollY = previous != null && lastHomeSessions == showingSessions
-            && java.util.Objects.equals(lastHomeSelection, selected) ? previous.scroll.getScrollY() : 0;
+        int scrollY = previous != null && (paletteSource != null || lastHomeSessions == showingSessions
+            && java.util.Objects.equals(lastHomeSelection, selected)) ? previous.scroll.getScrollY() : 0;
+        WorkbenchScope scrollScope = null;
         home = new RemoteHomeView(this, useDarkPalette());
         content = home.body;
         home.build(showingSessions, showingSettings, showingProjects, () -> navigateHome(false),
@@ -172,17 +190,27 @@ public final class MainActivity extends Activity {
             List<DesktopBackend.Desktop> rows = store.read();
             if (selected != null && rows.stream().noneMatch(row -> row.localId.equals(selected))) selected = null;
             if (showingProjects) renderProjects(rows);
-            else if (showingSessions) renderSessions(rows);
-            else renderDevices(rows);
+            else if (showingSessions) {
+                WorkbenchScope scope = workbenchScope(rows);
+                SessionBrowser restore = paletteSource != null && java.util.Objects.equals(lastHomeSelection, selected)
+                    && scope != null && scope.matches(paletteSource.renderedScope) ? paletteSource : null;
+                renderSessions(rows, scope, restore);
+                if (restore != null) scrollScope = scope;
+            } else renderDevices(rows);
         } catch (IOException e) {
             LinearLayout card = home.card(content);
             home.title(card, "无法读取设备", 19, true);
             home.body(card, "本机保存的设备暂不可用，没有发起连接。", 15);
             home.action(card, "重试", true, this::render);
         }
-        if (scrollY > 0) {
+        if (scrollY > 0 && (paletteSource == null || scrollScope != null)) {
             RemoteHomeView shown = home;
-            shown.scroll.post(() -> { if (home == shown) shown.scroll.scrollTo(0, scrollY); });
+            SessionBrowser browser = sessionBrowser;
+            WorkbenchScope expectedScope = scrollScope;
+            shown.scroll.post(() -> {
+                if (home == shown && (expectedScope == null || sessionBrowser == browser && projectionForeground
+                    && expectedScope.matches(workbenchScope(browser.rows)))) shown.scroll.scrollTo(0, scrollY);
+            });
         }
     }
 
@@ -200,6 +228,8 @@ public final class MainActivity extends Activity {
 
     private void navigateSettings() {
         if (showingSettings) return;
+        settingsReturn = showingProjects ? SettingsReturn.PROJECTS
+            : showingSessions ? SettingsReturn.SESSIONS : SettingsReturn.DEVICES;
         showingSettings = true;
         showingSessions = false;
         showingProjects = false;
@@ -215,14 +245,13 @@ public final class MainActivity extends Activity {
         showingProjects = true;
         showingSessions = false;
         showingSettings = false;
+        initialProjectRead = true;
         stopManagementViews();
         render();
-        if (projectDesktop != null && canUseDesktop(projectDesktop)
-            && backend.projectReadState(projectDesktop) == NativeDesktopBackend.ProjectReadState.IDLE)
-            backend.loadProjects(projectDesktop, identities);
     }
 
     private void clearProjectPage() {
+        initialProjectRead = false;
         DesktopBackend.Desktop previous = projectDesktop;
         projectDesktop = null;
         if (previous != null && backend != null) backend.clearProjects(previous);
@@ -232,6 +261,10 @@ public final class MainActivity extends Activity {
         home.title(content, "项目", 24, true);
         if (restoringDevices) {
             home.body(content, "正在验证已配对设备…", 15);
+            return;
+        }
+        if (backend != null && !projectForegroundReady) {
+            if (projectionForeground) home.status(content, "正在准备项目列表…", true);
             return;
         }
         List<DesktopBackend.Desktop> eligible = new java.util.ArrayList<>();
@@ -248,6 +281,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if (projectDesktop == null && eligible.size() == 1) projectDesktop = eligible.get(0);
+        else if (projectDesktop == null) initialProjectRead = false;
         LinearLayout toolbar = home.compactToolbar(content);
         DesktopBackend.Desktop target = projectDesktop;
         String device = target == null ? "选择电脑" : displayName(rows, target);
@@ -258,9 +292,17 @@ public final class MainActivity extends Activity {
             return;
         }
         NativeDesktopBackend.ProjectReadState state = backend.projectReadState(target);
+        if (initialProjectRead && state != NativeDesktopBackend.ProjectReadState.LOADING) {
+            initialProjectRead = false;
+            if (state == NativeDesktopBackend.ProjectReadState.IDLE) {
+                home.status(content, "正在读取项目…", true);
+                backend.loadProjects(target, identities);
+                return;
+            }
+        }
         if (state != NativeDesktopBackend.ProjectReadState.LOADING)
             home.compactAction(toolbar, state == NativeDesktopBackend.ProjectReadState.READY ? "刷新" : "读取", false, () -> {
-                if (showingProjects && projectionForeground && projectDesktop == target
+                if (showingProjects && projectForegroundReady && projectDesktop == target
                     && canUseDesktop(target)) backend.loadProjects(target, identities);
             });
         home.rule(content);
@@ -273,6 +315,9 @@ public final class MainActivity extends Activity {
                 break;
             case BUSY:
                 home.body(content, "正在读取会话或使用终端，未中断该连接。请稍后重试。", 15);
+                break;
+            case PREPARING:
+                home.body(content, "电脑还在准备项目列表，请稍后点读取重试。", 15);
                 break;
             case UNAVAILABLE:
                 home.body(content, "未收到项目列表。请确认电脑在线，且已允许此手机完整访问 CC Desk。", 15);
@@ -296,7 +341,7 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("项目来源")
             .setItems(names, (dialog, index) -> {
                 DesktopBackend.Desktop target = eligible.get(index);
-                if (!showingProjects || !projectionForeground || !canUseDesktop(target)
+                if (!showingProjects || !projectForegroundReady || !canUseDesktop(target)
                     || backend.state(target) == DesktopBackend.State.REVOKED) return;
                 clearProjectPage();
                 projectDesktop = target;
@@ -439,8 +484,36 @@ public final class MainActivity extends Activity {
             .setNegativeButton("取消", null).show();
     }
 
-    private void renderSessions(List<DesktopBackend.Desktop> rows) {
-        SessionBrowser browser = new SessionBrowser(rows);
+    private static final class WorkbenchScope {
+        private final List<DesktopBackend.Desktop> desktops = new java.util.ArrayList<>();
+        private final java.util.BitSet archived = new java.util.BitSet();
+
+        boolean matches(WorkbenchScope other) {
+            if (other == null || desktops.size() != other.desktops.size() || !archived.equals(other.archived))
+                return false;
+            for (int i = 0; i < desktops.size(); i++) {
+                DesktopBackend.Desktop a = desktops.get(i), b = other.desktops.get(i);
+                if (!a.localId.equals(b.localId) || !a.hostId.equals(b.hostId) || !a.relay.equals(b.relay)
+                    || !a.name.equals(b.name)) return false;
+            }
+            return true;
+        }
+    }
+
+    private WorkbenchScope workbenchScope(List<DesktopBackend.Desktop> rows) {
+        if (!projectionForeground || !showingSessions) return null;
+        WorkbenchScope scope = new WorkbenchScope();
+        for (DesktopBackend.Desktop row : rows) {
+            if (selected != null && !selected.equals(row.localId)) continue;
+            if (!canUseDesktop(row) || backend.state(row) != DesktopBackend.State.CATALOGUE_READY) return null;
+            if (backend.archiveCatalogue(row)) scope.archived.set(scope.desktops.size());
+            scope.desktops.add(row);
+        }
+        return scope.desktops.isEmpty() ? null : scope;
+    }
+
+    private void renderSessions(List<DesktopBackend.Desktop> rows, WorkbenchScope scope, SessionBrowser restore) {
+        SessionBrowser browser = new SessionBrowser(rows, scope, restore);
         sessionBrowser = browser;
         home.enableWorkbenchPullRefresh(
             () -> sessionBrowser == browser && browser.canRefreshSelected(), browser::refreshSelected);
@@ -448,6 +521,7 @@ public final class MainActivity extends Activity {
 
     private final class SessionBrowser {
         private List<DesktopBackend.Desktop> rows;
+        private WorkbenchScope renderedScope;
         private final Button scope;
         private final Button refreshButton;
         private final Button newButton;
@@ -467,8 +541,13 @@ public final class MainActivity extends Activity {
         private final android.view.View lifecycleDivider;
         private final LinearLayout results;
 
-        SessionBrowser(List<DesktopBackend.Desktop> rows) {
+        SessionBrowser(List<DesktopBackend.Desktop> rows, WorkbenchScope renderedScope, SessionBrowser restore) {
             this.rows = rows;
+            this.renderedScope = renderedScope;
+            if (restore != null) {
+                filter = restore.filter;
+                searchOpen = restore.searchOpen;
+            }
             toolbar = home.workbenchToolbar(content, true);
             scope = home.compactAction(toolbar, "全部电脑 ▾", true, () -> chooseSessionDevice(this.rows));
             home.workbenchScope(scope);
@@ -488,6 +567,7 @@ public final class MainActivity extends Activity {
             search.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
             search.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
             search.setFilters(new android.text.InputFilter[] { new android.text.InputFilter.LengthFilter(80) });
+            if (searchOpen && restore != null) search.setText(restore.search.getText().toString());
             searchRow.addView(search, new LinearLayout.LayoutParams(0, -2, 1));
             clear = new Button(MainActivity.this);
             clear.setText("清除");
@@ -602,9 +682,11 @@ public final class MainActivity extends Activity {
                 rows = store.read();
                 if (selected != null && rows.stream().noneMatch(row -> row.localId.equals(selected))) selected = null;
                 lastHomeSelection = selected;
+                renderedScope = workbenchScope(rows);
                 renderResults(true);
             } catch (IOException denied) {
                 rows = java.util.Collections.emptyList();
+                renderedScope = null;
                 setToolbarVisible(false);
                 results.removeAllViews();
                 LinearLayout card = home.card(results);
@@ -714,8 +796,9 @@ public final class MainActivity extends Activity {
             for (DesktopBackend.Desktop desktop : rows) {
                 coverage.add(SessionSearchCoverage.Device.LOADED);
                 String name = displayName(rows, desktop);
+                boolean nameMatches = SessionTitleFilter.matches(query, name, null);
                 for (NativeDesktopBackend.CatalogueRow row : backend.catalogueRows(desktop))
-                    if (filter.includes(row.lifecycle) && SessionTitleFilter.matches(query, name, row.title))
+                    if (filter.includes(row.lifecycle) && (nameMatches || SessionTitleFilter.matches(query, null, row.title)))
                         combined.add(new UnifiedCatalogueRow(desktop, row, name));
             }
             combined.sort((a, b) -> Long.compare(b.row.activityMs, a.row.activityMs));
@@ -931,8 +1014,10 @@ public final class MainActivity extends Activity {
         });
         home.rule(target);
         int count = 0;
+        boolean nameMatches = SessionTitleFilter.matches(query, name, null);
         for (NativeDesktopBackend.CatalogueRow row : catalogue) {
-            if ((!archived && !filter.includes(row.lifecycle)) || !SessionTitleFilter.matches(query, name, row.title))
+            if ((!archived && !filter.includes(row.lifecycle))
+                    || !(nameMatches || SessionTitleFilter.matches(query, null, row.title)))
                 continue;
             renderCatalogueEntry(target, desktop, name, row, archived);
             count++;
@@ -1370,7 +1455,18 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         projectionForeground = true;
-        if (backend != null) backend.projectForeground(true);
+        if (backend != null) {
+            long epoch = ++projectForegroundEpoch;
+            backend.afterProjectReset(() -> {
+                if (!active || !projectionForeground || epoch != projectForegroundEpoch) return;
+                backend.projectForeground(true);
+                projectForegroundReady = true;
+                if (showingProjects) {
+                    initialProjectRead = true;
+                    render();
+                }
+            });
+        }
         sessionRetryHandler.postDelayed(retryOrdinarySessions, ORDINARY_RETRY_MS);
         loadInitialOrdinarySessions();
         schedulePreparingCatalogueRetry();
@@ -1378,6 +1474,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStop() {
         projectionForeground = false;
+        projectForegroundReady = false;
+        projectForegroundEpoch++;
         closeTranscript();
         if (backend != null) backend.projectForeground(false);
         sessionRetryHandler.removeCallbacks(retryOrdinarySessions);
@@ -1400,7 +1498,10 @@ public final class MainActivity extends Activity {
 
     @Override public void onBackPressed() {
         if (controlPanel != null) leaveControl(true);
-        else if (showingProjects) navigateHome(true);
+        else if (showingSettings) {
+            if (settingsReturn == SettingsReturn.PROJECTS) navigateProjects();
+            else navigateHome(settingsReturn == SettingsReturn.SESSIONS);
+        } else if (showingProjects) navigateHome(true);
         else if (showingSessions) navigateHome(false);
         else super.onBackPressed();
     }
@@ -1510,8 +1611,20 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request != 401) return;
+        boolean cameraDenied = result == ScanActivity.RESULT_CAMERA_DENIED;
+        if (cameraDenied && (scanOwner == null || data == null
+            || !scanOwner.toString().equals(data.getStringExtra(ScanActivity.SCAN_OWNER)))) return;
         PairingInvite invite = ScanMailbox.take(scanOwner);
         scanOwner = null;
+        if (cameraDenied) {
+            if (invite != null) invite.close();
+            if (active && backend != null && !pairingPending && !isFinishing())
+                new AlertDialog.Builder(this).setTitle("无法使用相机")
+                    .setMessage("没有相机权限。你仍可手动输入配对码。")
+                    .setPositiveButton("输入配对码", (dialog, which) -> manualPairing())
+                    .setNegativeButton("取消", null).show();
+            return;
+        }
         if (invite == null) return;
         if (!active || backend == null || result != RESULT_OK) { invite.close(); return; }
         confirm(invite);

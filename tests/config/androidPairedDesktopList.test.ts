@@ -3,6 +3,7 @@ import { describe, it, expect } from 'vitest'
 
 const activity = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
 const home = readFileSync('android-client/src/cn/ccdesk/android/RemoteHomeView.java', 'utf8')
+const onStart = activity.slice(activity.indexOf('protected void onStart()'), activity.indexOf('protected void onStop()'))
 describe('Android paired desktop list wiring', () => {
   it('AndroidDesktopList_KeepsIndexedRowsWhenLocalVerificationIsPending_001', () => {
     expect(activity).toContain('List<DesktopBackend.Desktop> rows = store.read();')
@@ -18,7 +19,7 @@ describe('Android paired desktop list wiring', () => {
   it('AndroidHome_SeparatesDevicePairingFromSessionActions_003', () => {
     expect(home).toContain('tab(nav, "设备", MobileLineIcon.Mark.DEVICE, !sessions && !settings && !projects, devices);')
     expect(home).toContain('tab(nav, "工作台", MobileLineIcon.Mark.WORKBENCH, sessions, openSessions);')
-    expect(activity).toContain('if (showingSessions) renderSessions(rows);')
+    expect(activity).toMatch(/else if \(showingSessions\) \{[\s\S]*?renderSessions\(rows, scope, restore\)/)
     expect(activity).toContain('else renderDevices(rows);')
     expect(activity).toMatch(/"去配对电脑", true, \(\) -> navigateHome\(false\)/)
     expect(activity).toContain('controller ? "请求控制" : "查看快照"')
@@ -26,7 +27,7 @@ describe('Android paired desktop list wiring', () => {
     expect(activity).not.toContain('name + " · " + row.hostId')
   })
   it('AndroidDesktopList_AutomaticallyLoadsOnlyVerifiedOrdinarySessions_004', () => {
-    expect(activity).toMatch(/onStart\(\) \{[^}]*loadInitialOrdinarySessions\(\)/)
+    expect(onStart).toContain('loadInitialOrdinarySessions();')
     expect(activity).toMatch(/private void updateConnectionViews\(\) \{\s+loadInitialOrdinarySessions\(\)/)
     expect(activity).toMatch(/finishEnrollment\(epoch, PairingNotice.SAVED\);\s+loadInitialOrdinarySessions\(\)/)
     const initial = activity.slice(activity.indexOf('private void loadInitialOrdinarySessions('),
@@ -63,7 +64,7 @@ it('AndroidDeviceHome_PutsSavedComputersFirstAndMovesSetupIntoADisclosure', () =
 
 it('AndroidDesktopList_RetriesPreparingOnAForegroundOnlyBoundedReadPath', () => {
   expect(activity).toMatch(/updateConnectionViews\(\) \{\s*loadInitialOrdinarySessions\(\);\s*schedulePreparingCatalogueRetry\(\)/)
-  expect(activity).toMatch(/onStart\(\) \{[^}]*schedulePreparingCatalogueRetry\(\)/)
+  expect(onStart).toContain('schedulePreparingCatalogueRetry();')
   expect(activity).toMatch(/onStop\(\) \{[^}]*removeCallbacks\(retryPreparingCatalogues\)/)
   const retry = activity.slice(activity.indexOf('private void retryPreparingCataloguesWhileForeground('), activity.indexOf('private void refreshDesktop('))
   expect(retry).toContain('if (!active || !projectionForeground || backend == null || controlPanel != null) return;')

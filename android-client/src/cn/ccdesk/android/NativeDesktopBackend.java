@@ -246,7 +246,8 @@ final class NativeDesktopBackend implements DesktopBackend {
         return c != null && verified(desktop) && c.state == State.CATALOGUE_READY && c.archiveCatalogue;
     }
 
-    enum ProjectReadState { IDLE, LOADING, READY, BUSY, UNAVAILABLE }
+    enum ProjectReadState { IDLE, LOADING, READY, BUSY, PREPARING, UNAVAILABLE }
+    private static final int PROJECT_PREPARING_RETRY_LIMIT = 2;
 
     static final class ProjectRow {
         final String alias;
@@ -268,6 +269,12 @@ final class NativeDesktopBackend implements DesktopBackend {
                 c.projectReadState = ProjectReadState.IDLE;
             }
         });
+    }
+
+    void afterProjectReset(Runnable ready) {
+        if (!closed.get()) executor.execute(() -> activity.runOnUiThread(() -> {
+            if (!closed.get() && !activity.isDestroyed()) ready.run();
+        }));
     }
 
     boolean readingProjects(Desktop desktop) {
@@ -304,21 +311,32 @@ final class NativeDesktopBackend implements DesktopBackend {
             c.projects = Collections.emptyList();
             c.readingProjects = true;
             c.projectReadState = ProjectReadState.LOADING;
+            c.projectKeys = keys;
+            c.projectPrepareRetries = 0;
             changed();
-            try {
-                HardwareIdentity endpoint = keys.open(desktop.localId, HardwareIdentity.Usage.ENDPOINT);
-                HardwareIdentity relay = keys.open(desktop.localId, HardwareIdentity.Usage.RELAY);
-                HardwareIdentity approval = keys.open(desktop.localId, HardwareIdentity.Usage.APPROVAL);
-                c.shareFacade = new NativeKeystoreBridge(activity, desktop.localId, endpoint, relay, approval);
-                c.share = nativeLoadProjects(c.shareFacade, localId(desktop.localId),
-                    desktop.relay.toString(), endpoint.spki(), relay.spki(), approval.spki());
-                if (c.share == 0 || closed.get()) { finishProjectRead(c, ProjectReadState.UNAVAILABLE); return; }
-                long exact = c.share;
-                schedule(() -> pollProjects(c, exact));
-            } catch (Exception | LinkageError denied) {
-                finishProjectRead(c, ProjectReadState.UNAVAILABLE);
-            }
+            startProjectRead(c, desktop);
         });
+    }
+
+    private void startProjectRead(Connection c, Desktop desktop) {
+        if (!projectForeground || closed.get() || paired.get(desktop.localId) != c || !verified(desktop)) {
+            finishProjectRead(c, ProjectReadState.IDLE);
+            return;
+        }
+        try {
+            IdentityProvider keys = c.projectKeys;
+            HardwareIdentity endpoint = keys.open(desktop.localId, HardwareIdentity.Usage.ENDPOINT);
+            HardwareIdentity relay = keys.open(desktop.localId, HardwareIdentity.Usage.RELAY);
+            HardwareIdentity approval = keys.open(desktop.localId, HardwareIdentity.Usage.APPROVAL);
+            c.shareFacade = new NativeKeystoreBridge(activity, desktop.localId, endpoint, relay, approval);
+            c.share = nativeLoadProjects(c.shareFacade, localId(desktop.localId),
+                desktop.relay.toString(), endpoint.spki(), relay.spki(), approval.spki());
+            if (c.share == 0 || closed.get()) { finishProjectRead(c, ProjectReadState.UNAVAILABLE); return; }
+            long exact = c.share;
+            schedule(() -> pollProjects(c, exact));
+        } catch (Exception | LinkageError denied) {
+            finishProjectRead(c, ProjectReadState.UNAVAILABLE);
+        }
     }
 
     void clearProjects(Desktop desktop) {
@@ -353,6 +371,11 @@ final class NativeDesktopBackend implements DesktopBackend {
                     c.projects = parseProjectRows(nativeProjectRows(owner));
                     finishProjectRead(c, ProjectReadState.READY);
                     return;
+                case 10:
+                    if (!projectForeground) finishProjectRead(c, ProjectReadState.IDLE);
+                    else if (c.projectPrepareRetries < PROJECT_PREPARING_RETRY_LIMIT) retryProjectRead(c);
+                    else finishProjectRead(c, ProjectReadState.PREPARING);
+                    return;
                 default:
                     finishProjectRead(c, ProjectReadState.UNAVAILABLE);
             }
@@ -361,20 +384,32 @@ final class NativeDesktopBackend implements DesktopBackend {
         }
     }
 
-    private void finishProjectRead(Connection c, ProjectReadState terminal) {
+    private void retryProjectRead(Connection c) {
+        c.projectPrepareRetries++;
+        // 新读取必须独立验证，而且只能在此前的读取释放后开始。
+        retireProjectRead(c);
+        startProjectRead(c, c.desktop);
+    }
+
+    private void retireProjectRead(Connection c) {
         long owner = c.share;
         NativeKeystoreBridge facade = c.shareFacade;
         c.share = 0;
         c.shareFacade = null;
+        try { if (owner != 0) nativeCancelShares(owner); }
+        finally { if (facade != null) facade.close(); }
+    }
+
+    private void finishProjectRead(Connection c, ProjectReadState terminal) {
         c.readingProjects = false;
+        c.projectKeys = null;
         try {
-            if (owner != 0) nativeCancelShares(owner);
+            retireProjectRead(c);
         } catch (LinkageError ignored) {
             terminal = ProjectReadState.UNAVAILABLE;
         } finally {
             if (terminal != ProjectReadState.READY) c.projects = Collections.emptyList();
             c.projectReadState = terminal;
-            if (facade != null) facade.close();
             changed();
         }
     }
@@ -1370,6 +1405,7 @@ final class NativeDesktopBackend implements DesktopBackend {
         c.projects = Collections.emptyList();
         c.projectReadState = ProjectReadState.IDLE;
         c.readingProjects = false;
+        c.projectKeys = null;
         c.readingHistory = false;
         c.managementRows = Collections.emptyList();
         c.requestedManagementReference = null;
@@ -1483,6 +1519,8 @@ final class NativeDesktopBackend implements DesktopBackend {
         volatile List<ProjectRow> projects = Collections.emptyList();
         volatile ProjectReadState projectReadState = ProjectReadState.IDLE;
         volatile boolean readingProjects;
+        IdentityProvider projectKeys;
+        int projectPrepareRetries;
         boolean readingHistory;
         volatile List<ManagementItem> managementRows = Collections.emptyList();
         byte[] requestedManagementReference;

@@ -2,6 +2,7 @@ package cn.ccdesk.android;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.hardware.Camera;
 import android.os.Bundle;
@@ -22,6 +23,7 @@ import java.util.concurrent.Executors;
 @SuppressWarnings("deprecation")
 public final class ScanActivity extends Activity implements SurfaceHolder.Callback {
     static final String SCAN_OWNER = "cn.ccdesk.android.SCAN_OWNER";
+    static final int RESULT_CAMERA_DENIED = Activity.RESULT_FIRST_USER;
     private java.util.UUID owner;
     private final ExecutorService decoder = Executors.newSingleThreadExecutor();
     private Camera camera;
@@ -53,6 +55,7 @@ public final class ScanActivity extends Activity implements SurfaceHolder.Callba
 
     @Override protected void onResume() {
         super.onResume();
+        if (isFinishing()) return;
         resumed = true;
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             if (!openingPermissionDialog) {
@@ -77,8 +80,11 @@ public final class ScanActivity extends Activity implements SurfaceHolder.Callba
         super.onRequestPermissionsResult(code, permissions, result);
         if (code != 1) return;
         openingPermissionDialog = false;
-        if (result.length != 1 || result[0] != PackageManager.PERMISSION_GRANTED) finish();
-        else start();
+        if (result.length != 1 || result[0] != PackageManager.PERMISSION_GRANTED) {
+            if (owner != null) setResult(RESULT_CAMERA_DENIED,
+                new Intent().putExtra(SCAN_OWNER, owner.toString()));
+            finish();
+        } else start();
     }
 
     @Override public void surfaceCreated(SurfaceHolder holder) { surface = holder; start(); }
