@@ -1,5 +1,6 @@
 // A single Cargo compilation feeds immutable, source-bound executable shards.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
@@ -330,6 +331,58 @@ export function verifyBundle(options = {}) {
   return { plan, bundle, context: c };
 }
 
+// Only copy the bound native harness and its verified adjacent dynamic libraries.
+export function stageVerifiedNativeHarness(bundle, files, executable, tempParent) {
+  requireThat(/^src-tauri\/target\/debug\/deps\/[^/]+\.exe$/i.test(executable), 'invalid native staging image');
+  const chosen = files.filter(file => file.path === executable
+    || /^src-tauri\/target\/debug\/(?:deps\/)?[^/]+\.dll$/i.test(file.path));
+  requireThat(chosen.filter(file => file.path === executable).length === 1
+    && new Set(chosen.map(file => file.path.toLowerCase())).size === chosen.length, 'invalid staged payload inventory');
+  chosen.forEach(file => verifyFile(bundle, file));
+  const parent = fs.realpathSync(tempParent);
+  requireThat(fs.statSync(parent).isDirectory(), 'invalid native staging parent');
+  const stageRoot = fs.mkdtempSync(path.join(parent, 'verified-rust-native-'));
+  const makeDir = directory => {
+    if (directory === stageRoot || fs.existsSync(directory)) return;
+    makeDir(path.dirname(directory));
+    fs.mkdirSync(directory);
+    directories.push(directory);
+  };
+  const directories = [], copied = [];
+  const dispose = () => {
+    for (const file of copied.reverse()) fs.unlinkSync(file);
+    for (const directory of directories.reverse()) fs.rmdirSync(directory);
+    fs.rmdirSync(stageRoot);
+  };
+  try {
+    for (const file of chosen) {
+      const destination = path.join(stageRoot, file.path);
+      makeDir(path.dirname(destination));
+      fs.copyFileSync(relativeFile(bundle, file.path), destination, fs.constants.COPYFILE_EXCL);
+      copied.push(destination);
+      verifyFile(stageRoot, file);
+    }
+    return { command: relativeFile(stageRoot, executable), dispose };
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+}
+
+// The temporary area is selected from the runner's physical local fixed NTFS volumes,
+// never by changing the desktop's requirements or accepting a network path.
+export function stageHostedNativeHarness(plan, bundle, context, executable) {
+  if (process.platform !== 'win32' || context.environment.GITHUB_ACTIONS !== 'true') return null;
+  const tempParent = fs.realpathSync(os.tmpdir());
+  const drive = path.parse(tempParent).root;
+  requireThat(/^[A-Za-z]:\\$/.test(drive), 'native staging requires a local drive root');
+  const result = invoke('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    '$ErrorActionPreference="Stop"; $volume=@(Get-Volume -FilePath $env:CC_NATIVE_STAGE_PATH); if ($volume.Count -ne 1 -or $volume[0].DriveType -ne "Fixed" -or $volume[0].FileSystem -ne "NTFS") { exit 1 }'],
+    context.root, { ...context.environment, CC_NATIVE_STAGE_PATH: tempParent });
+  requireThat(result.exitCode === 0, 'native staging requires a verified fixed NTFS volume');
+  return stageVerifiedNativeHarness(bundle, plan.files, executable, tempParent);
+}
+
 export async function runShard(options = {}) {
   const budgetStarted = process.hrtime.bigint(), admittedAtMs = Date.now();
   const jobStartMs = options.jobStartMs ?? admittedAtMs, shardBudgetMs = options.shardTimeoutMs ?? SHARD_BUDGET_MS;
@@ -360,6 +413,7 @@ export async function runShard(options = {}) {
     options.onPhase?.(value);
   }
   persistReceipt(); // A later outer interruption retains an explicitly incomplete result.
+  let stagedNative;
   try {
     // Restore only hashed runtime payload, at its original source-relative location.
     for (const file of plan.files.filter(f => f.path.startsWith('src-tauri/target/debug/'))) {
@@ -373,7 +427,9 @@ export async function runShard(options = {}) {
       const receipt = { identity: h.identity, names, executed, durationSeconds: 0, logs: executed ? { selected: h.logs.selected, execution: h.logs.execution } : null, result: null };
       result.harnesses.push(receipt);
       if (!executed) continue;
-      const rows = inventory(relativeFile(c.root, h.executable), ['--exact', ...names], c, path.join(output, receipt.logs.selected));
+      if (h.identity.kind === 'lib') stagedNative = stageHostedNativeHarness(plan, bundle, c, h.executable);
+      const command = h.identity.kind === 'lib' && stagedNative ? stagedNative.command : relativeFile(c.root, h.executable);
+      const rows = inventory(command, ['--exact', ...names], c, path.join(output, receipt.logs.selected));
       requireThat(equal(rows.map(t => t.name), names) && rows.every(t => h.full.some(f => f.name === t.name && f.type === t.type)), 'raw shard listing differs from exact assignment');
     }
     let failed = false;
@@ -385,7 +441,8 @@ export async function runShard(options = {}) {
       requireThat(timeoutMs > 0, 'shared shard deadline exhausted before another harness');
       persistReceipt();
       phase({ phase: 'execute-start', index: options.index, identity: h.identity, selected: receipt.names.length, assignedNames: receipt.names, timeoutMs });
-      const invocation = await executeHarness(relativeFile(c.root, h.executable), ['--exact', ...receipt.names], {
+      const command = h.identity.kind === 'lib' && stagedNative ? stagedNative.command : relativeFile(c.root, h.executable);
+      const invocation = await executeHarness(command, ['--exact', ...receipt.names], {
         root: c.testCwd, environment: c.environment, executionLog: path.join(output, receipt.logs.execution), assignedNames: receipt.names, timeoutMs,
         onProgress: progress => phase({ phase: 'execute-progress', index: options.index, identity: h.identity, ...progress }),
       });
@@ -405,6 +462,11 @@ export async function runShard(options = {}) {
     }
     result.completed = !failed; result.exitCode = failed ? 1 : 0;
   } catch (error) { result.error = String(error.message); }
+  finally {
+    try { stagedNative?.dispose(); } catch (error) {
+      result.completed = false; result.exitCode = 1; result.error ??= String(error.message);
+    }
+  }
   persistReceipt();
   return result;
 }

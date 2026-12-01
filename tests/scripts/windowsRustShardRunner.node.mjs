@@ -386,3 +386,38 @@ test('RustDiagnostics_MissingFailureListBoundaryIsIncomplete_010', () => {
   assert.deepEqual(diagnostic.names, []);
   assert.equal(diagnostic.complete, false);
 });
+
+test('RustRunner_NativeImageStaging_PreservesVerifiedBytes', async t => {
+  const { stageHostedNativeHarness, stageVerifiedNativeHarness } = await import('../../scripts/windows-rust-shard-runner.mjs');
+  assert.equal(typeof stageVerifiedNativeHarness, 'function');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'verified-rust-harness-test-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const src = path.join(root, 'bundle'), temp = path.join(root, 'execution');
+  fs.mkdirSync(path.join(src, 'src-tauri/target/debug/deps'), { recursive: true });
+  fs.mkdirSync(temp);
+  const executable = 'src-tauri/target/debug/deps/cc_desk-test.exe';
+  const dll = 'src-tauri/target/debug/verified.dll';
+  const files = [executable, dll].map(file => {
+    const bytes = Buffer.from(file, 'utf8');
+    fs.writeFileSync(path.join(src, file), bytes);
+    return { path: file, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+  });
+  const stage = stageVerifiedNativeHarness(src, files, executable, temp);
+  try {
+    assert.notEqual(stage.command, path.join(src, executable));
+    assert.deepEqual(fs.readFileSync(stage.command), fs.readFileSync(path.join(src, executable)));
+    assert.deepEqual(fs.readFileSync(path.join(path.dirname(stage.command), '..', 'verified.dll')),
+      fs.readFileSync(path.join(src, dll)));
+  } finally { stage.dispose(); }
+  assert.deepEqual(fs.readdirSync(temp), []);
+  if (process.platform === 'win32') {
+    const hosted = stageHostedNativeHarness({ files }, src, {
+      root, environment: { ...process.env, GITHUB_ACTIONS: 'true' },
+    }, executable);
+    try { assert.deepEqual(fs.readFileSync(hosted.command), fs.readFileSync(path.join(src, executable))); }
+    finally { hosted.dispose(); }
+  }
+  fs.appendFileSync(path.join(src, executable), 'mismatch');
+  assert.throws(() => stageVerifiedNativeHarness(src, files, executable, temp), /hash\/size mismatch/);
+  assert.deepEqual(fs.readdirSync(temp), []);
+});
