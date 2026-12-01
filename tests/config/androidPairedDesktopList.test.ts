@@ -19,7 +19,7 @@ describe('Android paired desktop list wiring', () => {
   it('AndroidHome_SeparatesDevicePairingFromSessionActions_003', () => {
     expect(home).toContain('tab(nav, "设备", MobileLineIcon.Mark.DEVICE, !sessions && !settings && !projects, devices);')
     expect(home).toContain('tab(nav, "工作台", MobileLineIcon.Mark.WORKBENCH, sessions, openSessions);')
-    expect(activity).toContain('if (showingSessions) renderSessions(rows);')
+    expect(activity).toMatch(/else if \(showingSessions\) \{[\s\S]*?renderSessions\(rows, scope, restore\)/)
     expect(activity).toContain('else renderDevices(rows);')
     expect(activity).toMatch(/"去配对电脑", true, \(\) -> navigateHome\(false\)/)
     expect(activity).toContain('controller ? "请求控制" : "查看快照"')

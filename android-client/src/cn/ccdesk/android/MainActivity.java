@@ -131,8 +131,11 @@ public final class MainActivity extends Activity {
             controlPanel.applyAppearance(dark);
             return;
         }
+        SessionBrowser previous = active && projectionForeground && showingSessions && lastHomeSessions
+            && home.root.isAttachedToWindow() && java.util.Objects.equals(lastHomeSelection, selected)
+            ? sessionBrowser : null;
         lastHomeSessions = false;
-        render();
+        renderWithPaletteSource(previous);
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -154,7 +157,9 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
 
-    private void render() {
+    private void render() { renderWithPaletteSource(null); }
+
+    private void renderWithPaletteSource(SessionBrowser paletteSource) {
         if (transcriptDesktop != null && (!showingSessions || !projectionForeground ||
             !canUseDesktop(transcriptDesktop) || backend.state(transcriptDesktop) != DesktopBackend.State.CATALOGUE_READY))
             closeTranscript();
@@ -166,8 +171,9 @@ public final class MainActivity extends Activity {
         sessionBrowser = null;
         managementViewports.clear();
         RemoteHomeView previous = home;
-        int scrollY = previous != null && lastHomeSessions == showingSessions
-            && java.util.Objects.equals(lastHomeSelection, selected) ? previous.scroll.getScrollY() : 0;
+        int scrollY = previous != null && (paletteSource != null || lastHomeSessions == showingSessions
+            && java.util.Objects.equals(lastHomeSelection, selected)) ? previous.scroll.getScrollY() : 0;
+        WorkbenchScope scrollScope = null;
         home = new RemoteHomeView(this, useDarkPalette());
         content = home.body;
         home.build(showingSessions, showingSettings, showingProjects, () -> navigateHome(false),
@@ -184,17 +190,27 @@ public final class MainActivity extends Activity {
             List<DesktopBackend.Desktop> rows = store.read();
             if (selected != null && rows.stream().noneMatch(row -> row.localId.equals(selected))) selected = null;
             if (showingProjects) renderProjects(rows);
-            else if (showingSessions) renderSessions(rows);
-            else renderDevices(rows);
+            else if (showingSessions) {
+                WorkbenchScope scope = workbenchScope(rows);
+                SessionBrowser restore = paletteSource != null && java.util.Objects.equals(lastHomeSelection, selected)
+                    && scope != null && scope.matches(paletteSource.renderedScope) ? paletteSource : null;
+                renderSessions(rows, scope, restore);
+                if (restore != null) scrollScope = scope;
+            } else renderDevices(rows);
         } catch (IOException e) {
             LinearLayout card = home.card(content);
             home.title(card, "无法读取设备", 19, true);
             home.body(card, "本机保存的设备暂不可用，没有发起连接。", 15);
             home.action(card, "重试", true, this::render);
         }
-        if (scrollY > 0) {
+        if (scrollY > 0 && (paletteSource == null || scrollScope != null)) {
             RemoteHomeView shown = home;
-            shown.scroll.post(() -> { if (home == shown) shown.scroll.scrollTo(0, scrollY); });
+            SessionBrowser browser = sessionBrowser;
+            WorkbenchScope expectedScope = scrollScope;
+            shown.scroll.post(() -> {
+                if (home == shown && (expectedScope == null || sessionBrowser == browser && projectionForeground
+                    && expectedScope.matches(workbenchScope(browser.rows)))) shown.scroll.scrollTo(0, scrollY);
+            });
         }
     }
 
@@ -468,8 +484,36 @@ public final class MainActivity extends Activity {
             .setNegativeButton("取消", null).show();
     }
 
-    private void renderSessions(List<DesktopBackend.Desktop> rows) {
-        SessionBrowser browser = new SessionBrowser(rows);
+    private static final class WorkbenchScope {
+        private final List<DesktopBackend.Desktop> desktops = new java.util.ArrayList<>();
+        private final java.util.BitSet archived = new java.util.BitSet();
+
+        boolean matches(WorkbenchScope other) {
+            if (other == null || desktops.size() != other.desktops.size() || !archived.equals(other.archived))
+                return false;
+            for (int i = 0; i < desktops.size(); i++) {
+                DesktopBackend.Desktop a = desktops.get(i), b = other.desktops.get(i);
+                if (!a.localId.equals(b.localId) || !a.hostId.equals(b.hostId) || !a.relay.equals(b.relay)
+                    || !a.name.equals(b.name)) return false;
+            }
+            return true;
+        }
+    }
+
+    private WorkbenchScope workbenchScope(List<DesktopBackend.Desktop> rows) {
+        if (!projectionForeground || !showingSessions) return null;
+        WorkbenchScope scope = new WorkbenchScope();
+        for (DesktopBackend.Desktop row : rows) {
+            if (selected != null && !selected.equals(row.localId)) continue;
+            if (!canUseDesktop(row) || backend.state(row) != DesktopBackend.State.CATALOGUE_READY) return null;
+            if (backend.archiveCatalogue(row)) scope.archived.set(scope.desktops.size());
+            scope.desktops.add(row);
+        }
+        return scope.desktops.isEmpty() ? null : scope;
+    }
+
+    private void renderSessions(List<DesktopBackend.Desktop> rows, WorkbenchScope scope, SessionBrowser restore) {
+        SessionBrowser browser = new SessionBrowser(rows, scope, restore);
         sessionBrowser = browser;
         home.enableWorkbenchPullRefresh(
             () -> sessionBrowser == browser && browser.canRefreshSelected(), browser::refreshSelected);
@@ -477,6 +521,7 @@ public final class MainActivity extends Activity {
 
     private final class SessionBrowser {
         private List<DesktopBackend.Desktop> rows;
+        private WorkbenchScope renderedScope;
         private final Button scope;
         private final Button refreshButton;
         private final Button newButton;
@@ -496,8 +541,13 @@ public final class MainActivity extends Activity {
         private final android.view.View lifecycleDivider;
         private final LinearLayout results;
 
-        SessionBrowser(List<DesktopBackend.Desktop> rows) {
+        SessionBrowser(List<DesktopBackend.Desktop> rows, WorkbenchScope renderedScope, SessionBrowser restore) {
             this.rows = rows;
+            this.renderedScope = renderedScope;
+            if (restore != null) {
+                filter = restore.filter;
+                searchOpen = restore.searchOpen;
+            }
             toolbar = home.workbenchToolbar(content, true);
             scope = home.compactAction(toolbar, "全部电脑 ▾", true, () -> chooseSessionDevice(this.rows));
             home.workbenchScope(scope);
@@ -517,6 +567,7 @@ public final class MainActivity extends Activity {
             search.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
             search.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
             search.setFilters(new android.text.InputFilter[] { new android.text.InputFilter.LengthFilter(80) });
+            if (searchOpen && restore != null) search.setText(restore.search.getText().toString());
             searchRow.addView(search, new LinearLayout.LayoutParams(0, -2, 1));
             clear = new Button(MainActivity.this);
             clear.setText("清除");
@@ -631,9 +682,11 @@ public final class MainActivity extends Activity {
                 rows = store.read();
                 if (selected != null && rows.stream().noneMatch(row -> row.localId.equals(selected))) selected = null;
                 lastHomeSelection = selected;
+                renderedScope = workbenchScope(rows);
                 renderResults(true);
             } catch (IOException denied) {
                 rows = java.util.Collections.emptyList();
+                renderedScope = null;
                 setToolbarVisible(false);
                 results.removeAllViews();
                 LinearLayout card = home.card(results);
