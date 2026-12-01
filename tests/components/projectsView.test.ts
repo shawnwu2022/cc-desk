@@ -6,8 +6,10 @@ import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import App from '@/App.vue'
 import { useShellStore } from '@/stores/shell'
 import { useAppStore } from '@/stores/app'
+import { useCliSupportStore } from '@/stores/cliSupport'
 import { useUnifiedSessionsStore } from '@/stores/unifiedSessions'
 import { useNativeTabsStore } from '@/stores/nativeTabs'
+import { useSessionStore } from '@/stores/session'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useProjectManagementStore } from '@/stores/projectManagement'
 import { useProjectsStateStore } from '@/stores/projectsState'
@@ -37,6 +39,48 @@ function render(locale = 'en') {
   mounted.push(wrapper); return wrapper
 }
 describe('Unified project management page', () => {
+  it('reuses the ownership index and updates it when tabs and preparations change', async () => {
+    const path = 'C:/work/desk', variant = 'c:\\WORK\\desk\\', other = 'C:/work/other'
+    const management = useProjectManagementStore(), catalog = useUnifiedSessionsStore()
+    const legacy = useSessionStore(), native = useNativeTabsStore()
+    catalog.sessions = [false, true].map(archived => ({
+      id: `history:${archived}`, adapterSessionId: `history:${archived}`, projectKey: path.toLowerCase(), projectPath: path,
+      cli: 'codex', runtime: 'native-cli', title: 'History', processState: 'stopped', attentionState: 'none',
+      lastActivityAt: 1, archived, opened: false, resumable: true,
+    }))
+    const preparing = vi.spyOn(catalog, 'isPreparingSession')
+    expect(management.openCount(path)).toBe(0)
+    expect(management.openCount(variant)).toBe(0)
+    expect(management.openCount(other)).toBe(0)
+    expect(preparing).toHaveBeenCalledTimes(2)
+
+    const legacyId = 'legacy-owner'
+    legacy.tabs.set(legacyId, { tabId: legacyId, projectPath: variant, ptyId: null, sessionId: null,
+      name: 'Legacy', status: 'stopped', createdAt: 1, lastActiveAt: 1, working: false, pending: false, isResume: false })
+    const nativeTab = native.create({ cli: 'codex', projectId: 'other', projectPath: other, profileId: 'p', profileRevision: '1', action: { kind: 'new' } })
+    expect(management.openCount(path)).toBe(1)
+    expect(management.openCount(other)).toBe(1)
+    native.close(nativeTab.tabId)
+    await legacy.closeTab(legacyId)
+    expect(management.openCount(variant)).toBe(0)
+    expect(management.openCount(other)).toBe(0)
+
+    useCliSupportStore().setCliEnabled('codex', true)
+    let finish!: () => void
+    catalog.configureCreationPreparer(async input => {
+      await new Promise<void>(resolve => { finish = resolve })
+      return input
+    })
+    const pending = catalog.createSession({ cli: 'codex', projectKey: path.toLowerCase(), projectPath: variant })
+    void pending.catch(() => undefined)
+    const pendingId = catalog.sessions.find(row => row.preparationState === 'pending')!.id
+    expect(management.openCount(path)).toBe(1)
+    await catalog.closeSession(pendingId)
+    expect(management.openCount(path)).toBe(0)
+    finish()
+    await expect(pending).rejects.toThrow('NEW_SESSION_CANCELLED')
+  })
+
   it('Projects_CloseBatchCannotDisappearWhileBusy_012', async () => {
     const tabs = useNativeTabsStore(), catalog = useUnifiedSessionsStore()
     const owned = ['a', 'b'].map(title => tabs.create({ cli: 'codex', projectId: 'one', projectPath: 'C:/work/one', profileId: 'p', profileRevision: '1', action: { kind: 'new' }, title }))

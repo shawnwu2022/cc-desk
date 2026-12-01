@@ -42,16 +42,29 @@ export const useProjectManagementStore = defineStore('project-management', () =>
   }
   let refreshTail: Promise<void> | null = null
 
+  const openSessionsByProject = computed(() => {
+    // Stopped tabs still own runtime/project identity. History rows do not,
+    // except for preparations that have not yet published their runtime tab.
+    const owners = new Map<string, Set<string>>()
+    function add(path: string, id: string) {
+      const key = normalizePath(path)
+      const ids = owners.get(key)
+      if (ids) ids.add(id)
+      else owners.set(key, new Set([id]))
+    }
+    for (const tab of legacy.tabs.values()) add(tab.projectPath, `legacy-tab:${tab.tabId}`)
+    for (const tab of native.tabs.values()) add(tab.projectPath, `native-tab:${tab.tabId}`)
+    for (const row of catalog.sessions) {
+      if (catalog.isPreparingSession(row.id)) add(row.projectPath, row.id)
+    }
+    return owners
+  })
   function openSessionIds(path: string): string[] {
-    // Open stopped terminals still own runtime/profile/project identity. A stale
-    // catalog saying "ended" cannot authorize unregistering their project.
-    return [...new Set([
-      ...[...legacy.tabs.values()].filter(tab => sameProjectPath(tab.projectPath, path)).map(tab => `legacy-tab:${tab.tabId}`),
-      ...[...native.tabs.values()].filter(tab => sameProjectPath(tab.projectPath, path)).map(tab => `native-tab:${tab.tabId}`),
-      ...catalog.sessions.filter(row => sameProjectPath(row.projectPath, path) && catalog.isPreparingSession(row.id)).map(row => row.id),
-    ])]
+    return Array.from(openSessionsByProject.value.get(normalizePath(path)) ?? [])
   }
-  function openCount(path: string): number { return openSessionIds(path).length }
+  function openCount(path: string): number {
+    return openSessionsByProject.value.get(normalizePath(path))?.size ?? 0
+  }
   const groups = computed<UnifiedProjectGroup[]>(() => {
     const rows = new Map<string, UnifiedProjectGroup>()
     const pinned = new Set(state.pinnedProjects.map(normalizePath))
