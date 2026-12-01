@@ -100,3 +100,122 @@ fn D06_Profile_RejectsWrongLegacyOwnerAndNul_05() {
     let error = p.validate().unwrap_err();
     assert!(!error.to_string().contains("fixture"));
 }
+
+#[cfg(all(windows, feature = "remote-observer"))]
+#[test]
+fn RemoteCatalogue_WorkspaceRevisionReopensAndValidatesChangedBytes() {
+    use crate::cli::storage::{WorkspaceDocument, WorkspaceRepository};
+    use crate::cli::types::WireU64;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace.json");
+    let repo = WorkspaceRepository::open(path.clone()).unwrap();
+    assert_eq!(repo.read_verified_revision().unwrap().get(), 0);
+
+    let mut document = WorkspaceDocument {
+        revision: WireU64::parse("17").unwrap(),
+        ..Default::default()
+    };
+    let lint = |bytes: &[u8]| {
+        std::fs::write(&path, bytes).unwrap();
+        match repo.read() {
+            Ok(expected) => assert_eq!(repo.read_verified_revision().unwrap(), expected.revision),
+            Err(expected) => assert_eq!(
+                repo.read_verified_revision().unwrap_err().code,
+                expected.code
+            ),
+        }
+    };
+    let original = serde_json::to_vec(&document).unwrap();
+    lint(&original);
+
+    // Warm through a repository clone; only successfully checked bytes may be reused.
+    assert_eq!(repo.clone().read_verified_revision().unwrap().get(), 17);
+    let mut same_revision = serde_json::to_value(&document).unwrap();
+    same_revision["profiles"]["changed"] = json!(null);
+    let invalid = serde_json::to_vec(&same_revision).unwrap();
+    lint(&invalid);
+    assert_eq!(
+        repo.read_verified_revision().unwrap_err().code,
+        "WORKSPACE_INVALID"
+    );
+    same_revision["schemaVersion"] = json!(2);
+    lint(&serde_json::to_vec(&same_revision).unwrap());
+    assert_eq!(
+        repo.read_verified_revision().unwrap_err().code,
+        "UNSUPPORTED_SCHEMA"
+    );
+    lint(&vec![b' '; 8 * 1024 * 1024 + 1]);
+    assert_eq!(
+        repo.read_verified_revision().unwrap_err().code,
+        "WORKSPACE_TOO_LARGE"
+    );
+
+    document.revision = WireU64::parse("18").unwrap();
+    lint(&serde_json::to_vec(&document).unwrap());
+    assert_eq!(repo.read_verified_revision().unwrap().get(), 18);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(repo.read_verified_revision().unwrap().get(), 0);
+    std::fs::create_dir(&path).unwrap();
+    assert_eq!(
+        repo.read_verified_revision().unwrap_err().code,
+        "UNSAFE_WORKSPACE_PATH"
+    );
+}
+
+#[cfg(all(windows, feature = "remote-observer"))]
+#[test]
+#[ignore = "timing probe; run locally with --ignored --nocapture"]
+fn RemoteCatalogue_WorkspaceRevisionBenchmark() {
+    use crate::cli::storage::{WorkspaceDocument, WorkspaceRepository};
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace.json");
+    let repo = WorkspaceRepository::open(path.clone()).unwrap();
+    for count in [3, 24, 96] {
+        let mut document = WorkspaceDocument::default();
+        for i in 0..count {
+            let id = format!("profile{i}");
+            let cli = [CliKind::Codex, CliKind::Claude, CliKind::Opencode][i % 3];
+            document.profiles.insert(id.clone(), Profile::new(&id, cli));
+        }
+        let bytes = serde_json::to_vec(&document).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let start = Instant::now();
+        let expected = black_box(repo.read().unwrap().revision);
+        let baseline_first = start.elapsed();
+        let start = Instant::now();
+        assert_eq!(black_box(repo.read_verified_revision().unwrap()), expected);
+        let cached_first = start.elapsed();
+        let mut baseline = Vec::new();
+        let mut cached = Vec::new();
+        let mut measure = |new| {
+            let start = Instant::now();
+            let out = if new {
+                repo.read_verified_revision().unwrap()
+            } else {
+                repo.read().unwrap().revision
+            };
+            assert_eq!(black_box(out), expected);
+            if new {
+                cached.push(start.elapsed());
+            } else {
+                baseline.push(start.elapsed());
+            }
+        };
+        for i in 0..400 {
+            measure(i % 2 == 0);
+            measure(i % 2 != 0);
+        }
+        baseline.sort_unstable();
+        cached.sort_unstable();
+        println!(
+            "profiles={count} bytes={} first_us={}/{} repeated_us_p50={}/{} p95={}/{} (baseline/optimized)",
+            bytes.len(), baseline_first.as_micros(), cached_first.as_micros(),
+            baseline[200].as_micros(), cached[200].as_micros(),
+            baseline[380].as_micros(), cached[380].as_micros()
+        );
+    }
+}
