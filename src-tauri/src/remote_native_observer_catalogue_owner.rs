@@ -30,6 +30,8 @@ use tauri::{Emitter, EventTarget};
 // A native filesystem call cannot be interrupted mid-syscall. Keep the slot with
 // the actual blocking job, even if its route ends and a new share starts.
 static CATALOGUE_SCAN_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+const CATALOGUE_SCAN_INTERVAL: Duration = Duration::from_secs(10);
+const CATALOGUE_BUSY_RETRY: Duration = Duration::from_millis(100);
 
 struct CatalogueScan {
     stop: tokio::sync::watch::Sender<()>,
@@ -2344,19 +2346,21 @@ impl CatalogueOwner {
     }
 
     async fn reconcile_catalogue(self: Arc<Self>, mut stop: tokio::sync::watch::Receiver<bool>) {
-        if !matches!(&self.retained, RouteSource::ReadAll(..)) {
+        let RouteSource::ReadAll(_, snapshot) = &self.retained else {
             return;
-        }
+        };
+        let mut refresh = snapshot.subscribe_refresh();
         let last_diagnostic = Arc::new(parking_lot::Mutex::new(None));
         loop {
             if *stop.borrow() || stop.has_changed().is_err() {
                 return;
             }
+            drop(refresh.borrow_and_update());
             let observed = std::time::Instant::now();
             let last_diagnostic = last_diagnostic.clone();
             let owner = self.clone();
             let worker_stop = stop.clone();
-            if let Some(mut worker) = CatalogueScan::try_start(&CATALOGUE_SCAN_SLOT, move |route| {
+            let scanner = CatalogueScan::try_start(&CATALOGUE_SCAN_SLOT, move |route| {
                 let RouteSource::ReadAll(portfolio, snapshot) = &owner.retained else {
                     return;
                 };
@@ -2422,17 +2426,22 @@ impl CatalogueOwner {
                         observed.elapsed().as_millis()
                     );
                 }
-            }) {
+            });
+            let pause = if let Some(mut worker) = scanner {
                 tokio::select! {
                     biased;
                     _ = stop.changed() => return,
                     _ = &mut worker.join => {},
                 }
-            }
+                CATALOGUE_SCAN_INTERVAL
+            } else {
+                CATALOGUE_BUSY_RETRY
+            };
             tokio::select! {
                 biased;
                 _ = stop.changed() => return,
-                _ = tokio::time::sleep(Duration::from_secs(10)) => {},
+                _ = refresh.changed() => {},
+                _ = tokio::time::sleep(pause) => {},
             }
         }
     }

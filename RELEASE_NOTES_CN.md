@@ -4,6 +4,14 @@
 
 <!-- Generated from docs/release-notes.json by node scripts/release-notes.js docs. -->
 
+## [0.28.0-rc.16]
+
+工作台刷新
+
+- 从安卓工作台顶部下拉，即可刷新当前电脑范围的会话。
+- 中转入口短暂缺失时，不再误报空列表或阻塞刷新一分钟。Windows 端成功启动原生会话后会唤醒列表预读。
+- 仅测试渠道，请同时升级 Windows 和安卓端。未进行真机或生产中转验证。
+
 ## [0.28.0-rc.15]
 
 手机工作台

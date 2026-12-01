@@ -440,7 +440,10 @@ public final class MainActivity extends Activity {
     }
 
     private void renderSessions(List<DesktopBackend.Desktop> rows) {
-        sessionBrowser = new SessionBrowser(rows);
+        SessionBrowser browser = new SessionBrowser(rows);
+        sessionBrowser = browser;
+        home.enableWorkbenchPullRefresh(
+            () -> sessionBrowser == browser && browser.canRefreshSelected(), browser::refreshSelected);
     }
 
     private final class SessionBrowser {
@@ -583,7 +586,12 @@ public final class MainActivity extends Activity {
             return (selected == null || selected.equals(row.localId)) && canUseDesktop(row) && canRefresh(backend.state(row));
         }
 
+        private boolean canRefreshSelected() {
+            return showingSessions && projectionForeground && rows.stream().anyMatch(this::canRefreshRow);
+        }
+
         private void refreshSelected() {
+            if (!canRefreshSelected()) return;
             for (DesktopBackend.Desktop row : rows) {
                 if (canRefreshRow(row)) refreshDesktop(row);
             }

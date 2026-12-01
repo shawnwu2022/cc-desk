@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [0.28.0-rc.16] - 2026-12-01
+
+### Added
+
+- Refresh the selected computer scope by pulling down from the top of the Android workbench.
+
+### Fixed
+
+- Treat a temporarily missing relay route as a pending catalogue instead of showing an empty list and holding the request open for another minute.
+- Wake the Windows background catalogue scan after a successful native launch or a finished mutation. Retry a busy scan slot on a short cadence without changing snapshot authorization.
+
+### Validation scope
+
+- Use matching Windows and Android test builds. No physical handset or production-relay acceptance is claimed.
+
 ## [0.28.0-rc.15] - 2026-12-01
 
 ### Added

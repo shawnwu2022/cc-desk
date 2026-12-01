@@ -101,4 +101,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Pairing dispatch test failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Terminal view mode JVM test compile failed' }
 & "$Jdk/bin/java.exe" -classpath "$out/unit" cn.ccdesk.android.TerminalViewModeTest
 if ($LASTEXITCODE -ne 0) { throw 'Terminal view mode JVM test failed' }
+& "$Jdk/bin/javac.exe" -encoding UTF-8 -d "$out/unit" "$root/src/cn/ccdesk/android/WorkbenchPullGesture.java" "$root/tests/cn/ccdesk/android/WorkbenchPullGestureTest.java"
+if ($LASTEXITCODE -ne 0) { throw 'Workbench pull gesture JVM test compile failed' }
+& "$Jdk/bin/java.exe" -classpath "$out/unit" cn.ccdesk.android.WorkbenchPullGestureTest
+if ($LASTEXITCODE -ne 0) { throw 'Workbench pull gesture JVM test failed' }
 Write-Output 'Android API 35 and JVM checks passed'

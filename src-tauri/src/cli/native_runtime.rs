@@ -330,6 +330,14 @@ impl NativeRuntime {
         })
         .await
         .unwrap_or_else(|_| Err(error("LAUNCH_STATE_UNKNOWN")));
+        #[cfg(all(windows, feature = "remote-observer"))]
+        if outcome
+            .as_ref()
+            .is_ok_and(|receipt| receipt.phase == LaunchPhase::Running)
+        {
+            // 唤醒桌面预读，不变更现有快照的授权或代际。
+            self.catalogue_fence.request_refresh();
+        }
         if let Some(trace) = trace {
             let status = match &outcome {
                 Ok(receipt) => match receipt.phase {

@@ -1,6 +1,10 @@
 {
   "schemaVersion": 1,
   "releases": {
+    "0.28.0-rc.16": {
+      "en": "Workbench refresh\n\n- Pull down from the top of the Android workbench to refresh the selected computers.\n- A temporary gap in the relay route no longer appears as an empty list or blocks refresh for a minute. Windows wakes its catalogue scan after a successful native launch.\n- Test channel only. Update Windows and Android together. Physical handset and production relay were not validated.",
+      "zh": "工作台刷新\n\n- 从安卓工作台顶部下拉，即可刷新当前电脑范围的会话。\n- 中转入口短暂缺失时，不再误报空列表或阻塞刷新一分钟。Windows 端成功启动原生会话后会唤醒列表预读。\n- 仅测试渠道，请同时升级 Windows 和安卓端。未进行真机或生产中转验证。"
+    },
     "0.28.0-rc.15": {
       "en": "Mobile workbench\n\n- Grant a paired Android device full CC Desk access in one explicit desktop confirmation. Existing read-only pairings require an explicit upgrade. You can still revoke access from the desktop.\n- Browse projects and session history, start sessions, reconnect to the original terminal, and manage eligible sessions. Supports light, dark and system appearance.\n- If a simplified conversation page is unavailable, return to the original terminal. Use that terminal for native CLI input and approvals; a separate mobile approval card is not included.\n- Test channel only. Update desktop and Android together. Initial physical-device enrollment and production-relay operation were not validated.",
       "zh": "手机工作台\n\n- 电脑确认一次即可授予已配对安卓设备完整的 CC Desk 访问权限。已有只读设备必须明确升级；电脑可随时撤销。\n- 支持浏览项目和历史、新建、接回原会话终端，以及管理符合条件的会话。支持亮色、暗色和跟随系统。\n- 简洁视图暂不可用时返回原会话终端。输入和 CLI 原生审批仍走完整终端，本版不包含独立审批卡。\n- 仅测试渠道，请同时升级电脑和安卓端。没有做真机首次配对或生产中转联测。"

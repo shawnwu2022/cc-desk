@@ -41,3 +41,10 @@ it('AndroidSessionBrowser_AutomaticCatalogueDoesNotAdvertiseAnApproval_003', () 
   expect(ordinary).toContain('fetch_published_catalogue(')
   expect(ordinary).not.toContain('Phase::Waiting')
 })
+
+it('AndroidSessionBrowser_RelayWithoutRouteDoesNotPretendTheSessionListIsEmpty', () => {
+  const owner = readFileSync('android-client/native/src/android_shares.rs', 'utf8')
+  const legacy = owner.slice(owner.indexOf('let selection = rt.block_on(async'))
+  expect(legacy).not.toContain('Phase::Offers(vec![],')
+  expect(owner).toMatch(/matches!\(&first, Some\(Ok\(PhoneShareResponse::SharesEmpty \{ \.\. \}\)\)\)[\s\S]*?provider\.retire\(\)[\s\S]*?publish\(&p, &stop, Phase::CataloguePreparing\)/)
+})
