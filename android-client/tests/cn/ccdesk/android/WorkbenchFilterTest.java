@@ -20,6 +20,18 @@ public final class WorkbenchFilterTest {
                 }
             }
         }
-        System.out.println("Workbench catalogue filters: 15 state combinations passed");
+        var label = rule.getDeclaredMethod("label");
+        var displayLabel = rule.getDeclaredMethod("displayLabel", String.class);
+        String[] filters = {"全部", "已打开", "已关闭"};
+        String[] badges = {"已打开", "已关闭", "历史", "状态未知", "状态未知"};
+        for (int i=0;i<filters.length;i++) {
+            if (!filters[i].equals(label.invoke(values[i]))) throw new AssertionError("Incorrect filter label");
+        }
+        for (int i=0;i<badges.length;i++) {
+            if (!badges[i].equals(displayLabel.invoke(null, (Object) states[i]))) {
+                throw new AssertionError("Incorrect status label for " + states[i]);
+            }
+        }
+        System.out.println("Workbench catalogue filters and lifecycle labels passed");
     }
 }

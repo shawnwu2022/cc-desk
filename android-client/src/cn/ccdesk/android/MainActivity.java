@@ -588,9 +588,8 @@ public final class MainActivity extends Activity {
             content.addView(searchRow);
             lifecycle = home.workbenchToolbar(content, false);
             lifecycleFilters = new Button[WorkbenchFilter.values().length];
-            String[] captions = {"全部", "运行中", "已关闭"};
             for (WorkbenchFilter value : WorkbenchFilter.values()) {
-                lifecycleFilters[value.ordinal()] = home.compactAction(lifecycle, captions[value.ordinal()], false, () -> {
+                lifecycleFilters[value.ordinal()] = home.compactAction(lifecycle, value.label(), false, () -> {
                     filter = value;
                     renderResults(false);
                     home.scroll.scrollTo(0, 0);
@@ -1059,7 +1058,7 @@ public final class MainActivity extends Activity {
     private void renderCatalogueEntry(LinearLayout target, DesktopBackend.Desktop desktop, String name,
             NativeDesktopBackend.CatalogueRow row, boolean archived) {
         boolean open = "open".equals(row.lifecycle);
-        String state = open ? "运行中" : ("closed".equals(row.lifecycle) ? "已关闭" : "历史");
+        String state = WorkbenchFilter.displayLabel(row.lifecycle);
         home.compactSession(target, row.title, sessionLocation(name, row), row.provider, state, open, row.manageable() || row.readable() ? () -> {
             if (!showingSessions || !projectionForeground || !canUseDesktop(desktop)) return;
             if (!archived && row.manageable()) showCatalogueActions(desktop, name, row);
@@ -1078,7 +1077,7 @@ public final class MainActivity extends Activity {
         List<MobileSessionActions> actions = open
             ? MobileSessionActions.forOpenCatalogue(row.manageable(), row.readable())
             : MobileSessionActions.forClosedCatalogue(row.manageable(), row.readable());
-        home.sessionSheet(row.title, sessionLocation(name, row) + (open ? " · 运行中" : " · 已关闭"), actions, action -> {
+        home.sessionSheet(row.title, sessionLocation(name, row) + " · " + WorkbenchFilter.displayLabel(row.lifecycle), actions, action -> {
                 if (!showingSessions || !projectionForeground || !canUseDesktop(desktop) ||
                     !backend.catalogueRows(desktop).contains(row)) return;
                 switch (action) {
