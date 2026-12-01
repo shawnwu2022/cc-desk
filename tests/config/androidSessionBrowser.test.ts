@@ -124,8 +124,16 @@ it('AndroidSessionBrowser_StaleSelectionStopsBeforeDispatchAndExplainsReselectio
   expect(menu).toContain('if (!currentCatalogueActionTarget(desktop, row)) return;')
   expect(menu).toMatch(/\(\) ->\s+dispatchCatalogueAction\(desktop, row, action, null\)/)
   expect(menu).toMatch(/title ->\s+dispatchCatalogueAction\(desktop, row, action, title\)/)
-  expect(menu).toMatch(/if \(!currentCatalogueActionTarget\(desktop, row\)\) return;\s+backend\.executeCatalogueAction/)
-  expect(menu).toMatch(/if \(backend\.catalogueRows\(desktop\)\.contains\(row\)\) return true;\s+android\.widget\.Toast\.makeText/)
+  expect(menu).toMatch(/if \(!currentCatalogueActionTarget\(desktop, row\)\) return;[\s\S]*?backend\.executeCatalogueAction/)
+  expect(menu).toMatch(/if \(backend\.catalogueRows\(desktop\)\.contains\(row\)\) return true;\s+showCatalogueActionNotDispatched\(desktop\);/)
   expect(menu).toContain('操作未执行，请刷新列表后重选。')
   expect(menu.match(/backend\.executeCatalogueAction\(/g)).toHaveLength(1)
+})
+
+it('AndroidSessionBrowser_QueuedStaleActionReportsBeforeAnyRemoteCall', () => {
+  const backend = readFileSync('android-client/src/cn/ccdesk/android/NativeDesktopBackend.java', 'utf8')
+  const gate = backend.slice(backend.indexOf('java.util.function.BooleanSupplier foreground, Runnable notDispatched)'), backend.indexOf('c.requestedManagementReference = picked'))
+  expect(gate).toMatch(/!c\.catalogue\.contains\(picked\)\)\) \{\s*if \(notDispatched != null\) activity\.runOnUiThread\(notDispatched\);\s*return;/)
+  const main = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
+  expect(main).toMatch(/if \(epoch == catalogueForegroundEpoch && java\.util\.Objects\.equals\(scope, selected\)\)\s*showCatalogueActionNotDispatched\(desktop\);/)
 })

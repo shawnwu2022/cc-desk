@@ -470,7 +470,7 @@ final class NativeDesktopBackend implements DesktopBackend {
     void loadShares(Desktop desktop, IdentityProvider keys) { loadShares(desktop, keys, false); }
 
     void reloadForegroundCatalogue(Desktop desktop, IdentityProvider keys, java.util.function.BooleanSupplier epoch) {
-        loadShares(desktop, keys, false, false, null, null, null, epoch);
+        loadShares(desktop, keys, false, false, null, null, null, epoch, null);
     }
 
     void loadManagement(Desktop desktop, IdentityProvider keys) { loadShares(desktop, keys, false, true, null); }
@@ -480,14 +480,14 @@ final class NativeDesktopBackend implements DesktopBackend {
     }
 
     void executeCatalogueAction(Desktop desktop, IdentityProvider keys,
-            CatalogueRow row, MobileSessionActions action, String title) {
+            CatalogueRow row, MobileSessionActions action, String title, Runnable notDispatched) {
         boolean open = "open".equals(row.lifecycle);
         boolean closedRow = "closed".equals(row.lifecycle);
         if (!row.manageable() || !(open || closedRow)
             || !((action == MobileSessionActions.RENAME && title != null)
                 || (open && (action == MobileSessionActions.CONTINUE_WRITABLE || action == MobileSessionActions.CLOSE))
                 || (closedRow && (action == MobileSessionActions.RESUME_CLOSED || action == MobileSessionActions.ARCHIVE)))) return;
-        loadShares(desktop, keys, false, true, row, action, title);
+        loadShares(desktop, keys, false, true, row, action, title, null, notDispatched);
     }
 
     void loadArchivedManagement(Desktop desktop, IdentityProvider keys) { loadShares(desktop, keys, true, true, null); }
@@ -507,19 +507,26 @@ final class NativeDesktopBackend implements DesktopBackend {
 
     private void loadShares(Desktop desktop, IdentityProvider keys, boolean archived, boolean management,
             CatalogueRow picked, MobileSessionActions direct, String title) {
-        loadShares(desktop, keys, archived, management, picked, direct, title, null);
+        loadShares(desktop, keys, archived, management, picked, direct, title, null, null);
     }
 
     private void loadShares(Desktop desktop, IdentityProvider keys, boolean archived, boolean management,
-            CatalogueRow picked, MobileSessionActions direct, String title, java.util.function.BooleanSupplier foreground) {
+            CatalogueRow picked, MobileSessionActions direct, String title,
+            java.util.function.BooleanSupplier foreground, Runnable notDispatched) {
         Connection c = paired.get(desktop.localId);
         if (closed.get() || c == null || !verified(desktop)) return;
         executor.execute(() -> {
-            if (closed.get() || c.share != 0 || c.observer != 0) return;
+            if (closed.get()) return;
+            if (picked == null && (c.share != 0 || c.observer != 0)) return;
             if (foreground != null && (!foreground.getAsBoolean() || paired.get(desktop.localId) != c
                     || !verified(desktop) || c.state != State.CATALOGUE_READY
                     || c.archiveCatalogue || c.readingProjects)) return;
-            if (picked != null && (c.state != State.CATALOGUE_READY || !c.catalogue.contains(picked))) return;
+            if (picked != null && (paired.get(desktop.localId) != c || !verified(desktop)
+                    || c.share != 0 || c.observer != 0 || c.state != State.CATALOGUE_READY
+                    || !c.catalogue.contains(picked))) {
+                if (notDispatched != null) activity.runOnUiThread(notDispatched);
+                return;
+            }
             c.requestedManagementReference = picked == null ? null : picked.reference;
             c.controlContext = picked == null ? "" : controlContext(picked.project, picked.provider);
             c.requestedCatalogueAction = direct;

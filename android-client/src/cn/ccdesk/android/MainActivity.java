@@ -1102,15 +1102,25 @@ public final class MainActivity extends Activity {
     private boolean currentCatalogueActionTarget(DesktopBackend.Desktop desktop, NativeDesktopBackend.CatalogueRow row) {
         if (!active || !showingSessions || !projectionForeground || !canUseDesktop(desktop)) return false;
         if (backend.catalogueRows(desktop).contains(row)) return true;
+        showCatalogueActionNotDispatched(desktop);
+        return false;
+    }
+
+    private void showCatalogueActionNotDispatched(DesktopBackend.Desktop desktop) {
+        if (!active || !showingSessions || !projectionForeground || !canUseDesktop(desktop)) return;
         android.widget.Toast.makeText(this, "会话已变化或列表正在刷新。操作未执行，请刷新列表后重选。",
             android.widget.Toast.LENGTH_LONG).show();
-        return false;
     }
 
     private void dispatchCatalogueAction(DesktopBackend.Desktop desktop, NativeDesktopBackend.CatalogueRow row,
             MobileSessionActions action, String title) {
         if (!currentCatalogueActionTarget(desktop, row)) return;
-        backend.executeCatalogueAction(desktop, identities, row, action, title);
+        long epoch = catalogueForegroundEpoch;
+        UUID scope = selected;
+        backend.executeCatalogueAction(desktop, identities, row, action, title, () -> {
+            if (epoch == catalogueForegroundEpoch && java.util.Objects.equals(scope, selected))
+                showCatalogueActionNotDispatched(desktop);
+        });
     }
 
     private void openTranscript(DesktopBackend.Desktop desktop, NativeDesktopBackend.CatalogueRow row) {
