@@ -274,6 +274,9 @@ public final class MainActivity extends Activity {
             case BUSY:
                 home.body(content, "正在读取会话或使用终端，未中断该连接。请稍后重试。", 15);
                 break;
+            case PREPARING:
+                home.body(content, "电脑还在准备项目列表，请稍后点读取重试。", 15);
+                break;
             case UNAVAILABLE:
                 home.body(content, "未收到项目列表。请确认电脑在线，且已允许此手机完整访问 CC Desk。", 15);
                 break;
