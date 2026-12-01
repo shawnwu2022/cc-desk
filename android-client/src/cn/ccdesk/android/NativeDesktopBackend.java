@@ -274,6 +274,11 @@ final class NativeDesktopBackend implements DesktopBackend {
         return c != null && verified(desktop) && c.state == State.CATALOGUE_READY && c.archiveCatalogue;
     }
 
+    boolean archiveCatalogueRequested(Desktop desktop) {
+        Connection c = paired.get(desktop.localId);
+        return c != null && verified(desktop) && c.archiveCatalogue;
+    }
+
     enum ProjectReadState { IDLE, LOADING, READY, BUSY, PREPARING, UNAVAILABLE }
     private static final int PROJECT_PREPARING_RETRY_LIMIT = 2;
 
@@ -493,7 +498,11 @@ final class NativeDesktopBackend implements DesktopBackend {
     void loadShares(Desktop desktop, IdentityProvider keys) { loadShares(desktop, keys, false); }
 
     void reloadForegroundCatalogue(Desktop desktop, IdentityProvider keys, java.util.function.BooleanSupplier epoch) {
-        loadShares(desktop, keys, false, false, null, null, null, epoch, null);
+        loadShares(desktop, keys, false, false, null, null, null, epoch, null, false);
+    }
+
+    void loadOrdinaryAutomatically(Desktop desktop, IdentityProvider keys, java.util.function.BooleanSupplier epoch) {
+        loadShares(desktop, keys, false, false, null, null, null, epoch, null, true);
     }
 
     void loadManagement(Desktop desktop, IdentityProvider keys) { loadShares(desktop, keys, false, true, null); }
@@ -510,7 +519,7 @@ final class NativeDesktopBackend implements DesktopBackend {
             || !((action == MobileSessionActions.RENAME && title != null)
                 || (open && (action == MobileSessionActions.CONTINUE_WRITABLE || action == MobileSessionActions.CLOSE))
                 || (closedRow && (action == MobileSessionActions.RESUME_CLOSED || action == MobileSessionActions.ARCHIVE)))) return;
-        loadShares(desktop, keys, false, true, row, action, title, null, notDispatched);
+        loadShares(desktop, keys, false, true, row, action, title, null, notDispatched, false);
     }
 
     void loadArchivedManagement(Desktop desktop, IdentityProvider keys) { loadShares(desktop, keys, true, true, null); }
@@ -530,20 +539,24 @@ final class NativeDesktopBackend implements DesktopBackend {
 
     private void loadShares(Desktop desktop, IdentityProvider keys, boolean archived, boolean management,
             CatalogueRow picked, MobileSessionActions direct, String title) {
-        loadShares(desktop, keys, archived, management, picked, direct, title, null, null);
+        loadShares(desktop, keys, archived, management, picked, direct, title, null, null, false);
     }
 
     private void loadShares(Desktop desktop, IdentityProvider keys, boolean archived, boolean management,
             CatalogueRow picked, MobileSessionActions direct, String title,
-            java.util.function.BooleanSupplier foreground, Runnable notDispatched) {
+            java.util.function.BooleanSupplier foreground, Runnable notDispatched, boolean automaticOrdinary) {
         Connection c = paired.get(desktop.localId);
         if (closed.get() || c == null || !verified(desktop)) return;
         executor.execute(() -> {
             if (closed.get()) return;
             if (picked == null && (c.share != 0 || c.observer != 0)) return;
-            if (foreground != null && (!foreground.getAsBoolean() || paired.get(desktop.localId) != c
-                    || !verified(desktop) || c.state != State.CATALOGUE_READY
-                    || c.archiveCatalogue || c.readingProjects)) return;
+            if (foreground != null) {
+                if (!foreground.getAsBoolean() || paired.get(desktop.localId) != c || !verified(desktop)
+                        || c.archiveCatalogue || c.readingProjects) return;
+                State current = c.state;
+                if (automaticOrdinary ? current != State.DISCONNECTED && current != State.UNAVAILABLE
+                        && current != State.CATALOGUE_PREPARING : current != State.CATALOGUE_READY) return;
+            }
             if (picked != null && (paired.get(desktop.localId) != c || !verified(desktop)
                     || c.share != 0 || c.observer != 0 || c.state != State.CATALOGUE_READY
                     || !c.catalogue.contains(picked))) {

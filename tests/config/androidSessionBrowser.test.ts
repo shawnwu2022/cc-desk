@@ -132,8 +132,21 @@ it('AndroidSessionBrowser_StaleSelectionStopsBeforeDispatchAndExplainsReselectio
 
 it('AndroidSessionBrowser_QueuedStaleActionReportsBeforeAnyRemoteCall', () => {
   const backend = readFileSync('android-client/src/cn/ccdesk/android/NativeDesktopBackend.java', 'utf8')
-  const gate = backend.slice(backend.indexOf('java.util.function.BooleanSupplier foreground, Runnable notDispatched)'), backend.indexOf('c.requestedManagementReference = picked'))
+  const gate = backend.slice(backend.indexOf('java.util.function.BooleanSupplier foreground, Runnable notDispatched'), backend.indexOf('c.requestedManagementReference = picked'))
   expect(gate).toMatch(/!c\.catalogue\.contains\(picked\)\)\) \{\s*if \(notDispatched != null\) activity\.runOnUiThread\(notDispatched\);\s*return;/)
   const main = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
   expect(main).toMatch(/if \(epoch == catalogueForegroundEpoch && java\.util\.Objects\.equals\(scope, selected\)\)\s*showCatalogueActionNotDispatched\(desktop\);/)
+})
+
+it('automatic catalogue reads preserve an explicit archive request even when it is preparing', () => {
+  const ui = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
+  const backend = readFileSync('android-client/src/cn/ccdesk/android/NativeDesktopBackend.java', 'utf8')
+  const start = ui.indexOf('private boolean canAutomaticallyReadCatalogue')
+  const end = ui.indexOf('private void refreshDesktop', start)
+  const automatic = ui.slice(start, end)
+  expect(automatic).toContain('!backend.archiveCatalogueRequested(desktop)')
+  expect(automatic.match(/readOrdinaryAutomatically\(row\)/g)).toHaveLength(4)
+  expect(automatic).not.toContain('refreshDesktop(row)')
+  const request = backend.slice(backend.indexOf('private void loadShares(Desktop desktop, IdentityProvider keys, boolean archived, boolean management,'), backend.indexOf('private void schedule'))
+  expect(request).toMatch(/if \(foreground != null\) \{[\s\S]*\|\| c\.archiveCatalogue \|\| c\.readingProjects\) return;/)
 })

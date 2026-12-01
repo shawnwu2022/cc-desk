@@ -910,7 +910,8 @@ public final class MainActivity extends Activity {
     private boolean canAutomaticallyReadCatalogue(DesktopBackend.Desktop desktop) {
         UUID projectTarget = showingProjects && projectDesktop != null
             && backend.readingProjects(projectDesktop) ? projectDesktop.localId : null;
-        return SharedCatalogueProgress.mayStartAutomaticRead(desktop.localId, projectTarget);
+        return !backend.archiveCatalogueRequested(desktop)
+            && SharedCatalogueProgress.mayStartAutomaticRead(desktop.localId, projectTarget);
     }
 
     private void loadInitialOrdinarySessions() {
@@ -919,7 +920,7 @@ public final class MainActivity extends Activity {
             for (DesktopBackend.Desktop row : store.read()) {
                 if (canUseDesktop(row) && canAutomaticallyReadCatalogue(row)
                         && backend.state(row) == DesktopBackend.State.DISCONNECTED
-                        && initialSessionLoads.add(row.localId)) refreshDesktop(row);
+                        && initialSessionLoads.add(row.localId)) readOrdinaryAutomatically(row);
             }
         } catch (IOException ignored) {
             // 设备页继续展示现有的本地读取失败提示。
@@ -935,10 +936,10 @@ public final class MainActivity extends Activity {
                             || !initialSessionLoads.contains(row.localId)) continue;
                     DesktopBackend.State state = backend.state(row);
                     if (state == DesktopBackend.State.DISCONNECTED
-                            || state == DesktopBackend.State.UNAVAILABLE) refreshDesktop(row);
+                            || state == DesktopBackend.State.UNAVAILABLE) readOrdinaryAutomatically(row);
                     else if (state == DesktopBackend.State.CATALOGUE_PREPARING
                             && preparingRetries.getOrDefault(row.localId, 0) >= MAX_PREPARING_RETRIES)
-                        refreshDesktop(row);
+                        readOrdinaryAutomatically(row);
                 }
             } catch (IOException ignored) {
                 // 不从读失败的索引推断设备或授权。
@@ -981,11 +982,16 @@ public final class MainActivity extends Activity {
                         backend.state(row) == DesktopBackend.State.CATALOGUE_PREPARING,
                         backend.ordinaryCatalogueReadFailed(row), attempts)) continue;
                 preparingRetries.put(row.localId, attempts + 1);
-                refreshDesktop(row);
+                readOrdinaryAutomatically(row);
             }
         } catch (IOException ignored) {
             // An unreadable device index is not grounds for a retry.
         }
+    }
+
+    private void readOrdinaryAutomatically(DesktopBackend.Desktop desktop) {
+        long epoch = catalogueForegroundEpoch;
+        backend.loadOrdinaryAutomatically(desktop, identities, () -> epoch == catalogueForegroundEpoch);
     }
 
     private void refreshDesktop(DesktopBackend.Desktop desktop) {
@@ -1334,6 +1340,12 @@ public final class MainActivity extends Activity {
                 home.action(card, "查看归档", false, () -> loadArchived(desktop));
                 break;
             case CATALOGUE_PREPARING:
+                if (backend.archiveCatalogueRequested(desktop)) {
+                    home.body(card, "归档列表尚未准备好。", 14);
+                    home.action(card, "重试归档", false, () -> loadArchived(desktop));
+                    home.action(card, "查看普通会话", false, () -> refreshDesktop(desktop));
+                    break;
+                }
                 if (catalogueProgress(state, desktop.localId) == SharedCatalogueProgress.STILL_WAITING)
                     home.body(card, "暂未收到会话列表。请确认桌面端在线后刷新，无需重新配对。", 14);
                 home.action(card, "刷新这台电脑", false, () -> refreshDesktop(desktop));
