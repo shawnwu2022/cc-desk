@@ -63,12 +63,21 @@ export const useProjectResourcesStore = defineStore('project-resources', () => {
   const identity = computed(() => JSON.stringify([sessions.activeSessionId, context.value, kind.value]))
   let owner: object = {}
   let loadedIdentity: string | null = null
+  let refreshTail: Promise<void> | null = null
 
   function reset() {
-    owner = {}; loadedIdentity = null; items.value = []; loading.value = false
+    owner = {}; refreshTail = null; loadedIdentity = null; items.value = []; loading.value = false
     stale.value = false; unavailable.value = false; partial.value = false; error.value = null
   }
-  async function refresh(): Promise<void> {
+  function refresh(): Promise<void> {
+    if (refreshTail) return refreshTail
+    const pending = readCurrent().finally(() => {
+      if (refreshTail === pending) refreshTail = null
+    })
+    refreshTail = pending
+    return pending
+  }
+  async function readCurrent(): Promise<void> {
     const selected = context.value
     const key = identity.value
     const resourceKind = kind.value
@@ -115,7 +124,7 @@ export const useProjectResourcesStore = defineStore('project-resources', () => {
     if (active.value === value) return
     active.value = value
     if (value) void refresh()
-    else { owner = {}; loading.value = false; stale.value = loadedIdentity === identity.value }
+    else { owner = {}; refreshTail = null; loading.value = false; stale.value = loadedIdentity === identity.value }
   }
   watch(identity, () => { reset(); if (active.value) void refresh() }, { flush: 'sync' })
   return { context, kind, items, loading, stale, unavailable, partial, error, hasSession, legacyProjectOnly, setActive, refresh }
