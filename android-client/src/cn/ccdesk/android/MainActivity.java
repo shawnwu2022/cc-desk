@@ -274,9 +274,8 @@ public final class MainActivity extends Activity {
             if (canUseDesktop(row) && backend.state(row) != DesktopBackend.State.REVOKED)
                 eligible.add(row);
         }
-        if (projectDesktop != null && eligible.stream().noneMatch(row ->
-            row.localId.equals(projectDesktop.localId) && row.hostId.equals(projectDesktop.hostId)
-            && row.relay.equals(projectDesktop.relay))) clearProjectPage();
+        if (projectDesktop != null && eligible.stream().noneMatch(row -> sameProjectDesktop(projectDesktop, row)))
+            clearProjectPage();
         if (eligible.isEmpty()) {
             home.body(content, "先配对一台电脑，再读取它授权共享的项目。", 15);
             home.action(content, "前往设备", false, () -> navigateHome(false));
@@ -336,6 +335,11 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private static boolean sameProjectDesktop(DesktopBackend.Desktop current, DesktopBackend.Desktop candidate) {
+        return current != null && current.localId.equals(candidate.localId) && current.hostId.equals(candidate.hostId)
+            && current.relay.equals(candidate.relay);
+    }
+
     private void chooseProjectDesktop(List<DesktopBackend.Desktop> rows,
             List<DesktopBackend.Desktop> eligible) {
         String[] names = new String[eligible.size()];
@@ -345,6 +349,7 @@ public final class MainActivity extends Activity {
                 DesktopBackend.Desktop target = eligible.get(index);
                 if (!showingProjects || !projectForegroundReady || !canUseDesktop(target)
                     || backend.state(target) == DesktopBackend.State.REVOKED) return;
+                if (sameProjectDesktop(projectDesktop, target)) return;
                 clearProjectPage();
                 projectDesktop = target;
                 render();
@@ -1137,10 +1142,13 @@ public final class MainActivity extends Activity {
         entries.removeAllViews();
         home.body(entries, "正在读取这条会话…", 14);
         backend.readHistory(desktop, identities, row, offset, page -> {
-            if (transcriptDialog != dialog || !dialog.isShowing() || !projectionForeground ||
-                !canUseDesktop(desktop) || backend.state(desktop) != DesktopBackend.State.CATALOGUE_READY) return;
+            if (transcriptDialog != dialog || !dialog.isShowing() || !projectionForeground) return;
             entries.removeAllViews();
             scroll.scrollTo(0, 0);
+            if (!canUseDesktop(desktop) || backend.state(desktop) != DesktopBackend.State.CATALOGUE_READY) {
+                home.body(entries, "暂无法读取。请关闭窗口，刷新会话列表后重试。", 14);
+                return;
+            }
             if (page == null) {
                 home.body(entries, "未能读取。检查电脑连接，或刷新列表后重试。", 14);
                 next.setEnabled(true);
@@ -1180,10 +1188,10 @@ public final class MainActivity extends Activity {
         List<NativeDesktopBackend.CatalogueRow> catalogue = backend.catalogueRows(desktop);
         List<NativeDesktopBackend.ManagementItem> manageable = backend.managementRows(desktop);
         boolean matched = nameMatches
-            || manageable.stream().anyMatch(row -> SessionTitleFilter.matches(query, name, row.title))
-            || catalogue.stream().anyMatch(row -> SessionTitleFilter.matches(query, name, row.title))
-            || offers.stream().anyMatch(offer -> SessionTitleFilter.matches(query, name, offer.label))
-            || snapshots.stream().anyMatch(session -> SessionTitleFilter.matches(query, name, session.title));
+            || manageable.stream().anyMatch(row -> SessionTitleFilter.matchesTitle(query, row.title))
+            || catalogue.stream().anyMatch(row -> SessionTitleFilter.matchesTitle(query, row.title))
+            || offers.stream().anyMatch(offer -> SessionTitleFilter.matchesTitle(query, offer.label))
+            || snapshots.stream().anyMatch(session -> SessionTitleFilter.matchesTitle(query, session.title));
         boolean hasLiveAction = isEngaged(state) || state == DesktopBackend.State.LOADING_SHARES
             || state == DesktopBackend.State.AWAITING_OBSERVER
             || state == DesktopBackend.State.MANAGEMENT_READY || state == DesktopBackend.State.LAUNCH_READY
@@ -1224,7 +1232,7 @@ public final class MainActivity extends Activity {
                 for (boolean archived : new boolean[]{false, true}) {
                     boolean heading = false;
                     for (NativeDesktopBackend.ManagementItem row : manageable) {
-                        if (row.archived != archived || !SessionTitleFilter.matches(query, name, row.title)) continue;
+                        if (row.archived != archived || (!nameMatches && !SessionTitleFilter.matchesTitle(query, row.title))) continue;
                         if (!heading) {
                             home.title(card, archived ? "归档会话" : "普通会话", 16, true);
                             heading = true;
@@ -1277,7 +1285,7 @@ public final class MainActivity extends Activity {
             case SHARES_READY:
                 if (offers.isEmpty()) home.body(card, "没有可查看的会话。请检查电脑上的共享设置。", 15);
                 for (DesktopBackend.Offer offer : offers) {
-                    if (!SessionTitleFilter.matches(query, name, offer.label)) continue;
+                    if (!nameMatches && !SessionTitleFilter.matchesTitle(query, offer.label)) continue;
                     boolean controller = offer.role == DesktopBackend.Role.CONTROLLER;
                     home.title(card, offer.label, 16, false);
                     home.action(card, controller ? "请求控制" : "查看快照", true,
@@ -1300,7 +1308,7 @@ public final class MainActivity extends Activity {
             case OBSERVING:
                 home.action(card, "停止查看", false, () -> backend.disconnectObserver(desktop));
                 for (DesktopBackend.Session session : snapshots) {
-                    if (!SessionTitleFilter.matches(query, name, session.title)) continue;
+                    if (!nameMatches && !SessionTitleFilter.matchesTitle(query, session.title)) continue;
                     // 来源始终与所属电脑绑定，不按会话 ID 跨主机合并。
                     home.title(card, session.title, 16, true);
                     home.body(card, "仅当前快照，不会自动更新。", 14);

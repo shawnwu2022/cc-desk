@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [0.28.0-rc.21] - 2026-12-01
+
+### Fixed
+
+- Android Projects retains loaded and in-flight results when you select the same verified computer again.
+- Android history shows how to retry if verification or the catalogue state changes while reading, without displaying a stale page.
+
+### Improved
+
+- Android Workbench tests a device alias once per desktop fallback search render.
+- Desktop Projects normalizes each session path once per grouping pass and skips per-project search when the query is blank.
+- Overlapping desktop project-resource refreshes share the in-flight read for the same source and category.
+
+### Validation scope
+
+- Synthetic JVM and frontend operation counts are not end-to-end phone timings. No physical handset or production relay acceptance.
+
 ## [0.28.0-rc.20] - 2026-12-01
 
 ### Fixed

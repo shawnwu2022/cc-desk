@@ -12,6 +12,8 @@ import { useNativeTabsStore } from '@/stores/nativeTabs'
 import { useSessionStore } from '@/stores/session'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useProjectManagementStore } from '@/stores/projectManagement'
+import * as projectPaths from '@/utils/path'
+import * as projectNames from '@/utils/displayName'
 import { useProjectsStateStore } from '@/stores/projectsState'
 import en from '@/i18n/locales/en'
 import zh from '@/i18n/locales/zh'
@@ -39,6 +41,30 @@ function render(locale = 'en') {
   mounted.push(wrapper); return wrapper
 }
 describe('Unified project management page', () => {
+  it('normalizes each session path once per project projection', () => {
+    const path = 'C:/Work/Desk'
+    const variant = 'c:\\WORK\\Desk\\'
+    const count = 2_048
+    useAppStore().cachedProjects = [{ path, name: 'Desk' }]
+    const catalog = useUnifiedSessionsStore()
+    catalog.sessions = Array.from({ length: count }, (_, index): UnifiedSession => ({
+      id: `history:${index}`, adapterSessionId: `history:${index}`, projectKey: 'c:/work/desk', projectPath: variant,
+      cli: 'codex', runtime: 'native-cli', title: 'History', processState: 'stopped', attentionState: 'none',
+      lastActivityAt: index, archived: index === 7, opened: false, resumable: true,
+    }))
+    const normalize = vi.spyOn(projectPaths, 'normalizePath')
+    const management = useProjectManagementStore()
+    const [group] = management.groups
+    expect(group).toMatchObject({ projectPath: path, projectKey: 'c:/work/desk', name: 'Desk', lastActivityAt: count - 1 })
+    expect(group.sessions).toHaveLength(count - 1)
+    expect(group.sessions.some(row => row.archived)).toBe(false)
+    expect(normalize.mock.calls.filter(([value]) => value === variant)).toHaveLength(count)
+    normalize.mockClear()
+    catalog.sessions = [...catalog.sessions]
+    expect(management.groups[0]).toBe(group)
+    expect(normalize.mock.calls.filter(([value]) => value === variant)).toHaveLength(count)
+  })
+
   it('reuses the ownership index and updates it when tabs and preparations change', async () => {
     const path = 'C:/work/desk', variant = 'c:\\WORK\\desk\\', other = 'C:/work/other'
     const management = useProjectManagementStore(), catalog = useUnifiedSessionsStore()
@@ -166,6 +192,13 @@ describe('Unified project management page', () => {
     await wrapper.get('[data-project-sort]').setValue('name')
     expect(wrapper.findAll('[data-project-row]')[1].attributes('data-project-path')).toBe('C:/work/project-00')
     await wrapper.get('[data-project-search]').setValue('project-49')
+    expect(wrapper.findAll('[data-project-row]')).toHaveLength(1)
+    expect(wrapper.get('[data-project-row]').text()).toContain('Project 49')
+    const basename = vi.spyOn(projectNames, 'projectBasename')
+    await wrapper.get('[data-project-search]').setValue('   ')
+    expect(wrapper.findAll('[data-project-row]')).toHaveLength(50)
+    expect(basename).not.toHaveBeenCalled()
+    await wrapper.get('[data-project-search]').setValue('  PROJECT 49  ')
     expect(wrapper.findAll('[data-project-row]')).toHaveLength(1)
     expect(wrapper.get('[data-project-row]').text()).toContain('Project 49')
   })

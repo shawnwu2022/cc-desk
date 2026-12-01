@@ -62,6 +62,32 @@ beforeEach(() => {
 })
 
 describe('Scoped structured project resources', () => {
+  it('joins a repeated refresh of one resource while still allowing later refreshes', async () => {
+    const store = useProjectResourcesStore()
+    store.setActive(true)
+    await flushPromises()
+    host.invoke.mockClear()
+    const pending = deferred<void>()
+    host.invoke.mockImplementation(async (command, request) => {
+      if (command === 'native_get_scope') return source(request)
+      await pending.promise
+      return response(request)
+    })
+    let finished = false
+    const first = store.refresh()
+    const second = store.refresh().then(() => { finished = true })
+    await flushPromises()
+    expect(host.invoke.mock.calls.filter(([command]) => command === 'native_get_scope')).toHaveLength(1)
+    expect(host.invoke.mock.calls).toHaveLength(2)
+    expect(finished).toBe(false)
+    pending.resolve()
+    await Promise.all([first, second])
+    expect(finished).toBe(true)
+    expect(store.items).toHaveLength(1)
+    await store.refresh()
+    expect(host.invoke.mock.calls).toHaveLength(4)
+  })
+
   // 当前 Native 终端优先读取冻结的运行身份，不使用配置选择器。
   it('Resources_RunAuthority_001', async () => {
     const store = useProjectResourcesStore(); store.setActive(true); await flushPromises()
