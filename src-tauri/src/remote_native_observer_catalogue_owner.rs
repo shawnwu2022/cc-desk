@@ -2459,6 +2459,8 @@ impl CatalogueOwner {
                             "REMOTE_CATALOGUE_INCOMPLETE_HISTORY" => "incomplete_history",
                             "REMOTE_CATALOGUE_SNAPSHOT_EXPIRED" => "continuation_expired",
                             "REMOTE_CATALOGUE_READ_BUDGET" => "read_budget",
+                            "REMOTE_CATALOGUE_SOURCE_UNAVAILABLE" => "source_unavailable",
+                            "REMOTE_CATALOGUE_SOURCE_CHANGED" => "source_changed",
                             "SOURCE_BUSY" => "source_busy",
                             "REMOTE_MANAGEMENT_SCOPE_CHANGED" | "SCOPE_REVOKED" | "FORBIDDEN" => {
                                 "authority_changed"
