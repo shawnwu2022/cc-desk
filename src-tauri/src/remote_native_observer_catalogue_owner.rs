@@ -32,6 +32,45 @@ use tauri::{Emitter, EventTarget};
 static CATALOGUE_SCAN_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 const CATALOGUE_SCAN_INTERVAL: Duration = Duration::from_secs(10);
 const CATALOGUE_BUSY_RETRY: Duration = Duration::from_millis(100);
+const HISTORY_SCAN_MAX_WAIT: Duration = Duration::from_secs(1);
+
+async fn wait_history_scan_slot<'a>(
+    slot: &'a tokio::sync::Semaphore,
+    mut cancel: security::CancelToken,
+    end: security::owner_clock::Instant,
+) -> Result<tokio::sync::SemaphorePermit<'a>, ReadError> {
+    use security::owner_clock::{sleep_until, Instant as Clock};
+    let wait_end = end.min(Clock::now() + HISTORY_SCAN_MAX_WAIT);
+    let permit = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err(ReadError::Cancelled),
+        _ = sleep_until(wait_end) => return Err(ReadError::Timeout),
+        result = slot.acquire() => result.map_err(|_| ReadError::Denied)?,
+    };
+    if cancel.is_cancelled() {
+        return Err(ReadError::Cancelled);
+    }
+    if Clock::now() >= wait_end {
+        return Err(ReadError::Timeout);
+    }
+    Ok(permit)
+}
+
+fn history_scan_current(
+    cancel: &security::CancelToken,
+    end: security::owner_clock::Instant,
+    check: impl FnOnce() -> Result<(), SafeError>,
+) -> Result<(), SafeError> {
+    let open = || !cancel.is_cancelled() && security::owner_clock::Instant::now() < end;
+    if !open() {
+        return Err(locked());
+    }
+    check()?;
+    if !open() {
+        return Err(locked());
+    }
+    Ok(())
+}
 
 struct CatalogueScan {
     stop: tokio::sync::watch::Sender<()>,
@@ -1682,6 +1721,8 @@ impl CatalogueOwner {
         let reader = self.clone();
         let audit = self.clone();
         let scope = portfolio.clone();
+        let selected = Arc::new(std::sync::OnceLock::new());
+        let audit_selection = selected.clone();
         security::workbench_history::serve(
             stream,
             identity,
@@ -1691,10 +1732,16 @@ impl CatalogueOwner {
             cancel,
             move || {
                 let audit = audit.clone();
+                let selected = audit_selection.clone();
                 async move {
-                    tokio::task::spawn_blocking(move || audit.check_current().is_ok())
-                        .await
-                        .unwrap_or(false)
+                    tokio::task::spawn_blocking(move || {
+                        audit.check_current().is_ok()
+                            && selected.get().is_none_or(|&(reference, locator)| {
+                                audit.history_references.resolve(reference) == Some(locator)
+                            })
+                    })
+                    .await
+                    .unwrap_or(false)
                 }
             },
             move |request, cancel, end| async move {
@@ -1702,16 +1749,22 @@ impl CatalogueOwner {
                     .history_references
                     .resolve(request.reference)
                     .ok_or(ReadError::Denied)?;
-                let permit = CATALOGUE_SCAN_SLOT
-                    .try_acquire()
-                    .map_err(|_| ReadError::Preparing)?;
+                selected
+                    .set((request.reference, locator))
+                    .map_err(|_| ReadError::Denied)?;
+                let permit =
+                    wait_history_scan_slot(&CATALOGUE_SCAN_SLOT, cancel.clone(), end).await?;
                 tokio::task::spawn_blocking(move || {
                     let _permit = permit;
                     let current = || {
-                        if cancel.is_cancelled() || security::owner_clock::Instant::now() >= end {
-                            return Err(locked());
-                        }
-                        reader.check_current()
+                        history_scan_current(&cancel, end, || {
+                            reader.check_current()?;
+                            if reader.history_references.resolve(request.reference) != Some(locator)
+                            {
+                                return Err(locked());
+                            }
+                            Ok(())
+                        })
                     };
                     reader
                         .owner
@@ -2631,6 +2684,89 @@ mod tests {
         drop(permit);
         let mut successor = CatalogueScan::try_start(&SLOT, |_| {}).unwrap();
         (&mut successor.join).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn workbench_history_scan_wait_gets_released_slot() {
+        use std::{future::Future, task::Poll};
+        let slot = tokio::sync::Semaphore::new(1);
+        let held = slot.acquire().await.unwrap();
+        let (_stop, cancel) = security::cancellation();
+        let end = security::owner_clock::Instant::now() + Duration::from_secs(4);
+        let queued = wait_history_scan_slot(&slot, cancel, end);
+        tokio::pin!(queued);
+        std::future::poll_fn(|cx| {
+            assert!(queued.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        drop(held);
+        let acquired = queued.await.unwrap();
+        assert!(slot.try_acquire().is_err());
+        drop(acquired);
+        assert!(slot.try_acquire().is_ok());
+    }
+
+    #[tokio::test]
+    async fn workbench_history_scan_wait_expires_without_stealing_slot() {
+        let slot = tokio::sync::Semaphore::new(1);
+        let held = slot.acquire().await.unwrap();
+        let (_stop, cancel) = security::cancellation();
+        let end = security::owner_clock::Instant::now() + Duration::from_millis(10);
+        assert_eq!(
+            wait_history_scan_slot(&slot, cancel.clone(), end)
+                .await
+                .err(),
+            Some(ReadError::Timeout)
+        );
+        drop(held);
+        assert_eq!(
+            wait_history_scan_slot(&slot, cancel.clone(), end)
+                .await
+                .err(),
+            Some(ReadError::Timeout)
+        );
+        let later = security::owner_clock::Instant::now() + Duration::from_secs(4);
+        assert!(wait_history_scan_slot(&slot, cancel, later).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn workbench_history_scan_wait_prefers_cancellation_over_released_slot() {
+        use std::{future::Future, task::Poll};
+        let slot = tokio::sync::Semaphore::new(1);
+        let held = slot.acquire().await.unwrap();
+        let (stop, cancel) = security::cancellation();
+        let end = security::owner_clock::Instant::now() + Duration::from_secs(4);
+        let queued = wait_history_scan_slot(&slot, cancel, end);
+        tokio::pin!(queued);
+        std::future::poll_fn(|cx| {
+            assert!(queued.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        stop.cancel();
+        drop(held);
+        assert_eq!(queued.await.err(), Some(ReadError::Cancelled));
+        assert!(slot.try_acquire().is_ok());
+    }
+
+    #[tokio::test]
+    async fn workbench_history_scan_wait_rechecks_stale_authority_before_disk() {
+        let slot = tokio::sync::Semaphore::new(1);
+        let (stop, cancel) = security::cancellation();
+        let end = security::owner_clock::Instant::now() + Duration::from_secs(4);
+        let _permit = wait_history_scan_slot(&slot, cancel.clone(), end)
+            .await
+            .unwrap();
+        assert!(history_scan_current(&cancel, end, || Err(locked())).is_err());
+        assert!(history_scan_current(&cancel, end, || {
+            stop.cancel();
+            Ok(())
+        })
+        .is_err());
+        assert!(
+            history_scan_current(&cancel, end, || panic!("cancelled authority checked")).is_err()
+        );
     }
 
     #[test]
