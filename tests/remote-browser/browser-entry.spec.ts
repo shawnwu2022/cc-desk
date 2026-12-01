@@ -8,6 +8,25 @@ let server:Server
 async function writeEvidence(info:TestInfo,name:string,value:unknown){const file=info.outputPath(name+'.json');await mkdir(dirname(file),{recursive:true});await writeFile(file,JSON.stringify(value,null,2));await info.attach(name,{contentType:'application/json',path:file})}
 test.beforeAll(async()=>{const root=resolve('dist');server=createServer(async(req,res)=>{try{const path=resolve(root,'.'+new URL(req.url!,'http://127.0.0.1').pathname);if(!path.startsWith(root+sep))throw Error('path');const bytes=await readFile(path);res.writeHead(200,{'content-type':({'.html':'text/html','.js':'text/javascript','.css':'text/css','.wasm':'application/wasm'} as Record<string,string>)[extname(path)]??'application/octet-stream','Cross-Origin-Opener-Policy':'same-origin','Cross-Origin-Embedder-Policy':'require-corp'});res.end(bytes)}catch{res.writeHead(404);res.end()}});await new Promise<void>(r=>server.listen(1478,'127.0.0.1',r))})
 test.afterAll(async()=>{server.closeAllConnections();await new Promise<void>((r,j)=>server.close(e=>e?j(e):r()))})
+test('BrowserEntry_ProductionCursorHonorsReducedMotion_002', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto('/browser-remote.html')
+  await expect(page.locator('[data-remote-terminal]')).toBeVisible()
+  await page.evaluate(() => {
+    const grid = document.createElement('div')
+    grid.className = 'remote-terminal-grid'
+    const cursor = document.createElement('span')
+    cursor.className = 'cursor cursor-HollowBlock cursor-blinking'
+    grid.append(cursor)
+    document.body.append(grid)
+  })
+  const cursor = page.locator('.cursor-HollowBlock')
+  await expect(cursor).toHaveCSS('outline-style', 'solid')
+  await expect(cursor).toHaveCSS('animation-name', 'remote-cursor')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(cursor).toHaveCSS('animation-name', 'none')
+})
+
 test('BrowserEntry_ActualEdgeMissingApprovedSourceLocked_001',async({page})=>{let sockets=0;const errors:string[]=[];page.on('websocket',()=>{sockets++});page.on('pageerror',error=>errors.push(error.message));await page.setViewportSize({width:390,height:844});await page.goto('/browser-remote.html');await expect(page.locator('[data-remote-terminal]')).toBeVisible();await expect(page.getByRole('status')).toContainText('Locked');await page.locator('[data-remote-refresh]').click();await expect(page.getByRole('status')).toContainText('Locked');await expect(page.locator('textarea')).toHaveCount(0);expect(sockets).toBe(0);expect(errors).toEqual([]);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);})
 test('BrowserEntry_ActualEdgeOriginalRelayWasmHostSyntheticPresence_002',async({page,context},testInfo)=>{
  const f=await entryFixture(context),errors:string[]=[],consoleErrors:string[]=[];let workers=0

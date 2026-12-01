@@ -7,6 +7,7 @@ import { TerminalClient } from '../../../remote/ui-terminal/src/client'
 import AppButton from '@/components/ui/AppButton.vue'
 import type { TerminalConnectionSource } from '../../../remote/ui-terminal/src/connectionSource'
 import type { browserReconnectSession, BrowserRetryState } from '../../../remote/ui-terminal/src/browserReconnect'
+import '../../../remote/ui-terminal/src/terminal.css'
 type RetryOwner = ReturnType<typeof browserReconnectSession>
 const props = defineProps<{ source?: TerminalConnectionSource; reconnectSession?: (signal: AbortSignal) => Promise<RetryOwner | undefined> }>()
 const { t } = useI18n()
