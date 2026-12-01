@@ -109,7 +109,10 @@ fn verified_peer<S>(p: &Pending<S>, pair: CataloguePair, expected: Role) -> Resu
     Ok(())
 }
 
-pub(crate) async fn send(io: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> Result<(), ReadError> {
+pub(crate) async fn send(
+    io: &mut (impl AsyncWrite + Unpin),
+    bytes: &[u8],
+) -> Result<(), ReadError> {
     if bytes.is_empty() || bytes.len() > MAX_BYTES {
         return Err(ReadError::InvalidMessage);
     }
@@ -122,7 +125,10 @@ pub(crate) async fn send(io: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> Re
     io.flush().await.map_err(|_| ReadError::Transport)
 }
 
-pub(crate) async fn receive(io: &mut (impl AsyncRead + Unpin), max: usize) -> Result<Vec<u8>, ReadError> {
+pub(crate) async fn receive(
+    io: &mut (impl AsyncRead + Unpin),
+    max: usize,
+) -> Result<Vec<u8>, ReadError> {
     let len = io.read_u32().await.map_err(|_| ReadError::Transport)? as usize;
     if len == 0 || len > max {
         return Err(ReadError::InvalidMessage);
