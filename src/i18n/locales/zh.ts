@@ -308,7 +308,7 @@ export default {
   projectRemoveOpenSessions: '请先关闭此项目中已打开的会话，再隐藏或移除项目。运行中的会话需要手动停止，状态未知的会话需要先检查状态。',
   projectHideCurrentUnavailable: '请先切换到其他项目，再隐藏或移除此项目。',
   projectManagementActionFailed: '无法确认项目变更是否完成，部分记录可能已经更新。列表已重新加载，请检查后再尝试。',
-  projectsPartialAvailability: '部分项目来源未能加载。已加载的项目和此问题仅影响该工具。',
+  projectsPartialAvailability: '部分项目来源未能加载。已加载的项目和其他工具仍可正常使用。',
 
   errorSessionNotFound: '该会话已无法恢复。',
   removeHistoryRecord: '移除记录',

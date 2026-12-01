@@ -41,6 +41,15 @@ function render(locale = 'en') {
   mounted.push(wrapper); return wrapper
 }
 describe('Unified project management page', () => {
+  it('explains in Chinese that other project sources remain usable after a partial read', async () => {
+    const wrapper = render('zh')
+    await flushPromises()
+    useProjectManagementStore().error = 'projectsPartialAvailability'
+    await flushPromises()
+    expect(wrapper.text()).toContain('部分项目来源未能加载。已加载的项目和其他工具仍可正常使用。')
+    expect(wrapper.findAll('button').some(button => button.text() === zh.retry)).toBe(true)
+  })
+
   it('normalizes each session path once per project projection', () => {
     const path = 'C:/Work/Desk'
     const variant = 'c:\\WORK\\Desk\\'
