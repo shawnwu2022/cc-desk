@@ -8,6 +8,7 @@
 
 Desktop workspace and settings fixes
 
+- Fix a shared-session refresh failure when the desktop has valid archived OpenCode sessions alongside Claude history. Pairing and archive settings are unchanged.
 - Startup warnings now check the launch configuration selected for the current project. A broken configuration elsewhere no longer triggers a warning in a project with a usable selection.
 - Clearing session search keeps the keyboard focus in the field. Historical version search accepts the full tag displayed in the list, including its v prefix.
 - Bursts of notifications no longer discard the one you are reading or using while another can be removed. The Chinese project-loading notice clarifies that some projects are still available.

@@ -6,6 +6,7 @@
 
 ### Fixed
 
+- Prevent valid OpenCode archive markers from aborting the Claude-backed shared session catalogue.
 - Scope startup CLI warnings to the current project's selected configuration.
 - Preserve keyboard focus when clearing desktop session search.
 - Accept the displayed v-prefixed tag in historical version search.
