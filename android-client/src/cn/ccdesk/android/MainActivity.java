@@ -841,10 +841,10 @@ public final class MainActivity extends Activity {
                 return;
             }
             long generation = ++scrollResultGeneration;
-            flatCatalogue.clear();
+            boolean flat = sources != null;
+            if (!flat || !projectionForeground) flatCatalogue.clear();
             results.removeAllViews();
             SessionSearchCoverage coverage = new SessionSearchCoverage();
-            boolean flat = sources != null;
             boolean matched = flat && renderGlobalCatalogue(sources, query, coverage);
             for (DesktopBackend.Desktop row : flat ? java.util.Collections.<DesktopBackend.Desktop>emptyList() : rows) {
                 if (selected != null && !selected.equals(row.localId)) continue;
@@ -867,6 +867,7 @@ public final class MainActivity extends Activity {
                 home.action(card, "清除搜索", false, () -> search.setText(""));
             }
             if (flat && projectionForeground) flatCatalogue.remember(sources, query, filter);
+            else if (flat) flatCatalogue.clear();
             if (preserveScroll && projectionForeground && savedScroll > 0) {
                 page.scroll.post(() -> {
                     if (canRestoreScroll(page, generation) && query.equals(SessionTitleFilter.normalize(search.getText())))
@@ -894,7 +895,7 @@ public final class MainActivity extends Activity {
                 List<WorkbenchFlatCatalogue.Source<DesktopBackend.Desktop, NativeDesktopBackend.CatalogueRow>> sources,
                 String query, SessionSearchCoverage coverage) {
             for (int i = 0; i < sources.size(); i++) coverage.add(SessionSearchCoverage.Device.LOADED);
-            int matched = WorkbenchFlatCatalogue.paint(sources, query, row -> filter.includes(row.lifecycle),
+            int matched = flatCatalogue.paint(sources, query, row -> filter.includes(row.lifecycle),
                 row -> row.title, row -> "open".equals(row.lifecycle), row -> row.activityMs,
                 (source, row) -> renderCatalogueEntry(results, source.desktop, source.name, row, false));
             if (matched == 0 && query.isEmpty()) home.body(results, "没有符合当前筛选的会话。", 13);

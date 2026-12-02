@@ -55,7 +55,7 @@ public final class WorkbenchFlatCatalogueTest {
             List<WorkbenchFlatCatalogue.Source<String, Row>> sources, String query,
             WorkbenchFilter filter, WorkbenchFlatCatalogue.Painter<String, Row> paint) {
         if (projection.alreadyPainted(sources, query, filter)) return 0;
-        int count = WorkbenchFlatCatalogue.paint(sources, query, row -> filter.includes(row.lifecycle),
+        int count = projection.paint(sources, query, row -> filter.includes(row.lifecycle),
             row -> row.title, row -> "open".equals(row.lifecycle), row -> row.activity, paint);
         projection.remember(sources, query, filter);
         return count;
@@ -95,6 +95,22 @@ public final class WorkbenchFlatCatalogueTest {
             "lan", WorkbenchFilter.ALL), "equal rows from another publication do not carry old callbacks");
         projection.clear();
         check(!projection.alreadyPainted(sources, "lan", WorkbenchFilter.ALL), "foreground/error invalidation");
+        int[] orderingReads = {0};
+        var reuse = new WorkbenchFlatCatalogue<String, Row>();
+        var renamed = Arrays.asList(source("x", "host-x", "relay1", "Other", left), y);
+        java.util.function.ToLongFunction<Row> rank = row -> { orderingReads[0]++; return row.activity; };
+        reuse.paint(sources, "", row -> true, row -> row.title, row -> "open".equals(row.lifecycle), rank,
+            (origin, row) -> {});
+        reuse.paint(sources, "duplicate", row -> true, row -> row.title, row -> "open".equals(row.lifecycle), rank,
+            (origin, row) -> {});
+        check(orderingReads[0] == 4, "search must not recompute ordering for the same catalogue publication");
+        reuse.paint(renamed, "other", row -> true, row -> row.title, row -> "open".equals(row.lifecycle), rank,
+            (origin, row) -> {});
+        check(orderingReads[0] == 8, "changed source identity must rebuild the ordering");
+        reuse.clear();
+        reuse.paint(sources, "", row -> true, row -> row.title, row -> "open".equals(row.lifecycle), rank,
+            (origin, row) -> {});
+        check(orderingReads[0] == 12, "cleared scope must rebuild without retaining old source rows");
         repaintLimits(1);
         repaintLimits(32);
     }
