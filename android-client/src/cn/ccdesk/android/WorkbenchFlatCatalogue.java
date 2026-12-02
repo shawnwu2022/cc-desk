@@ -37,12 +37,18 @@ final class WorkbenchFlatCatalogue<D, R> {
         final R row;
         final boolean open;
         final long activity;
+        private String searchTitle;
 
         Entry(int sourceIndex, R row, boolean open, long activity) {
             this.sourceIndex = sourceIndex;
             this.row = row;
             this.open = open;
             this.activity = activity;
+        }
+
+        boolean matchesTitle(String query, java.util.function.Function<R, String> title) {
+            if (searchTitle == null) searchTitle = SessionTitleFilter.normalize(title.apply(row));
+            return searchTitle.contains(query);
         }
     }
 
@@ -101,7 +107,7 @@ private void prepareOrder(List<Source<D, R>> sources, Predicate<R> isOpen, ToLon
         int matched = 0;
         for (Entry<R> entry : ordered) {
             if (includes.test(entry.row) && (nameMatches[entry.sourceIndex]
-                    || SessionTitleFilter.matchesTitle(query, title.apply(entry.row)))) {
+                    || entry.matchesTitle(query, title))) {
                 painter.paint(sources.get(entry.sourceIndex), entry.row);
                 matched++;
             }

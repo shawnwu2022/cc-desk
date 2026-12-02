@@ -96,19 +96,25 @@ public final class WorkbenchFlatCatalogueTest {
         projection.clear();
         check(!projection.alreadyPainted(sources, "lan", WorkbenchFilter.ALL), "foreground/error invalidation");
         int[] orderingReads = {0};
+        int[] titleReads = {0};
+        java.util.function.Function<Row, String> title = row -> { titleReads[0]++; return row.title; };
         var reuse = new WorkbenchFlatCatalogue<String, Row>();
         var renamed = Arrays.asList(source("x", "host-x", "relay1", "Other", left), y);
         java.util.function.ToLongFunction<Row> rank = row -> { orderingReads[0]++; return row.activity; };
-        reuse.paint(sources, "", row -> true, row -> row.title, row -> "open".equals(row.lifecycle), rank,
+        reuse.paint(sources, "", row -> true, title, row -> "open".equals(row.lifecycle), rank,
             (origin, row) -> {});
-        reuse.paint(sources, "duplicate", row -> true, row -> row.title, row -> "open".equals(row.lifecycle), rank,
+        check(titleReads[0] == 0, "opening an unfiltered catalogue must not normalize titles");
+        reuse.paint(sources, "duplicate", row -> true, title, row -> "open".equals(row.lifecycle), rank,
             (origin, row) -> {});
+        reuse.paint(sources, "first", row -> true, title, row -> "open".equals(row.lifecycle), rank,
+            (origin, row) -> check(row == c, "same visible title after query change"));
+        check(titleReads[0] == 4, "search must not reread and normalize titles per query");
         check(orderingReads[0] == 4, "search must not recompute ordering for the same catalogue publication");
-        reuse.paint(renamed, "other", row -> true, row -> row.title, row -> "open".equals(row.lifecycle), rank,
+        reuse.paint(renamed, "other", row -> true, title, row -> "open".equals(row.lifecycle), rank,
             (origin, row) -> {});
         check(orderingReads[0] == 8, "changed source identity must rebuild the ordering");
         reuse.clear();
-        reuse.paint(sources, "", row -> true, row -> row.title, row -> "open".equals(row.lifecycle), rank,
+        reuse.paint(sources, "", row -> true, title, row -> "open".equals(row.lifecycle), rank,
             (origin, row) -> {});
         check(orderingReads[0] == 12, "cleared scope must rebuild without retaining old source rows");
         repaintLimits(1);
