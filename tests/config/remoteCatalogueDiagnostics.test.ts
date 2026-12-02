@@ -63,7 +63,7 @@ it('prepares the bounded project frame with the desktop catalogue, not during ov
   expect(request).toContain('prepared.projects.clone()?')
   expect(request).not.toContain('PreparedProjects::encode')
   expect(serve).not.toContain('encode_project_snapshot')
-  expect(serve).toMatch(/require_current\(end, &mut cancel, current\(pair\)\)\.await\?;\s*bounded\(end, &mut cancel, send\(&mut channel\._io, projects\.as_bytes\(\)\)\)/)
+  expect(serve).toMatch(/require_current\(end, &mut cancel, current\(pair\)\)\.await\?;\s*bounded\(\s*end,\s*&mut cancel,\s*send\(&mut channel\._io, projects\.as_bytes\(\)\),?\s*\)/)
 })
 
 it('normalizes each stored Claude archive path once without skipping individual claims', () => {
@@ -116,4 +116,15 @@ it('paginates the remote conversation only after filtering and validating exact 
   expect(service).toContain('read_workbench_messages(&owner(caller), &request, &before.1)?')
   expect(registry).toMatch(/retain_workbench_messages\(&mut items, native_id, verified_key\)\?;[\s\S]*?history_page\(&snapshot, request\)/)
   expect(registry).toMatch(/fn retain_workbench_messages\([\s\S]*?items\.iter\(\)\.any\([\s\S]*?native_session_id == native_id && session_key == verified_key[\s\S]*?items\.retain\(/)
+})
+
+it('checks bounded workbench display strings without cloning each title or alias', () => {
+  const security = 'remote/crates/security/src/'
+  const workbench = readFileSync(security + 'workbench_channel.rs', 'utf8')
+  const validate = workbench.slice(workbench.indexOf('fn valid_sessions('), workbench.indexOf('pub struct PreparedProjects'))
+  expect(validate).toContain('valid_display_fields(mode, row.lifecycle, &row.title)')
+  expect(validate).toContain('row.provider.is_some() && ProjectDisplayAlias::is_valid(label)')
+  expect(validate).not.toMatch(/title\.clone\(\)|from_explicit/)
+  const catalogue = readFileSync(security + 'session_catalogue.rs', 'utf8')
+  expect(catalogue).toContain('valid_display_fields(mode, row.lifecycle, &row.title)')
 })

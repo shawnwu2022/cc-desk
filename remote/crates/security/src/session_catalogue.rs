@@ -200,8 +200,16 @@ fn project_rows<T>(
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn valid_display_row(mode: ListMode, row: &DisplayRow) -> bool {
-    title_safe(&row.title)
-        && (mode != ListMode::Archived || row.lifecycle != DisplayLifecycle::Open)
+    valid_display_fields(mode, row.lifecycle, &row.title)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn valid_display_fields(
+    mode: ListMode,
+    lifecycle: DisplayLifecycle,
+    title: &str,
+) -> bool {
+    title_safe(title) && (mode != ListMode::Archived || lifecycle != DisplayLifecycle::Open)
 }
 
 /// Fit a title already selected for this audience to the display budget. Never use

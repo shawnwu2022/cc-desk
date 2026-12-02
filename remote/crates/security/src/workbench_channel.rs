@@ -3,7 +3,7 @@
 use crate::catalogue_read_channel::{ReadError, bounded, receive, require_current, send};
 use crate::owner_clock::Instant;
 use crate::session_catalogue::{
-    DisplayLifecycle, DisplayRow, ListMode, MAX_CATALOGUE_CANDIDATES, valid_display_row,
+    DisplayLifecycle, DisplayRow, ListMode, MAX_CATALOGUE_CANDIDATES, valid_display_fields,
 };
 use crate::workspace_display::{
     MAX_WORKSPACE_SNAPSHOT_BYTES, WorkspaceProjectRow, decode_project_snapshot,
@@ -84,25 +84,22 @@ fn valid_sessions(mode: ListMode, rows: &[WorkbenchSession]) -> bool {
     let mut refs = std::collections::BTreeSet::new();
     rows.len() <= MAX_CATALOGUE_CANDIDATES
         && rows.iter().all(|row| {
-            valid_display_row(
-                mode,
-                &DisplayRow {
-                    title: row.title.clone(),
-                    lifecycle: row.lifecycle,
-                },
-            ) && row.reference.is_none_or(|reference| {
-                mode == ListMode::Sessions
-                    && matches!(
-                        row.lifecycle,
-                        DisplayLifecycle::Open | DisplayLifecycle::Closed
-                    )
-                    && reference != [0; 32]
-                    && refs.insert(reference)
-            }) && row.project_label.as_deref().is_none_or(|label| {
-                row.provider.is_some() && ProjectDisplayAlias::from_explicit(label).is_some()
-            }) && row
-                .activity_ms
-                .is_none_or(|time| (946684800000..=253402300799999).contains(&time))
+            valid_display_fields(mode, row.lifecycle, &row.title)
+                && row.reference.is_none_or(|reference| {
+                    mode == ListMode::Sessions
+                        && matches!(
+                            row.lifecycle,
+                            DisplayLifecycle::Open | DisplayLifecycle::Closed
+                        )
+                        && reference != [0; 32]
+                        && refs.insert(reference)
+                })
+                && row.project_label.as_deref().is_none_or(|label| {
+                    row.provider.is_some() && ProjectDisplayAlias::is_valid(label)
+                })
+                && row
+                    .activity_ms
+                    .is_none_or(|time| (946684800000..=253402300799999).contains(&time))
                 && row
                     .history_reference
                     .is_none_or(|reference| reference != [0; 32] && refs.insert(reference))
@@ -187,7 +184,12 @@ where
         Ok((projects, sessions)) => {
             bounded(end, &mut cancel, send(&mut channel._io, OVERVIEW_READY)).await?;
             require_current(end, &mut cancel, current(pair)).await?;
-            bounded(end, &mut cancel, send(&mut channel._io, projects.as_bytes())).await?;
+            bounded(
+                end,
+                &mut cancel,
+                send(&mut channel._io, projects.as_bytes()),
+            )
+            .await?;
             require_current(end, &mut cancel, current(pair)).await?;
             bounded(end, &mut cancel, send(&mut channel._io, &sessions)).await?;
         }
@@ -407,7 +409,7 @@ mod tests {
                     pair,
                     hc,
                     |seen| ready(seen == pair && current.get()),
-                    || ready(Ok(projects.clone())),
+                    || ready(PreparedProjects::encode(&projects)),
                     |requested| {
                         assert_eq!(requested, mode);
                         current.set(!revoke);

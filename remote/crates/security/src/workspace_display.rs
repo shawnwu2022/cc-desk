@@ -9,20 +9,20 @@ pub struct ProjectDisplayAlias(String);
 impl ProjectDisplayAlias {
     /// Accepts a manually provided desktop display alias; never pass a path fallback.
     pub fn from_explicit(value: &str) -> Option<Self> {
-        if value.is_empty()
-            || value.len() > MAX_ALIAS_BYTES
-            || value != value.trim()
-            || value == "."
-            || value == ".."
-            || value.chars().any(|c| {
+        Self::is_valid(value).then(|| Self(value.to_owned()))
+    }
+
+    pub(crate) fn is_valid(value: &str) -> bool {
+        !value.is_empty()
+            && value.len() <= MAX_ALIAS_BYTES
+            && value == value.trim()
+            && value != "."
+            && value != ".."
+            && !value.chars().any(|c| {
                 c.is_control()
                     || matches!(c, '/' | '\\' | ':' | '\u{200e}' | '\u{200f}'
                         | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
             })
-        {
-            return None;
-        }
-        Some(Self(value.to_owned()))
     }
 
     pub fn as_str(&self) -> &str {
