@@ -1117,7 +1117,9 @@ impl ProjectionService {
         };
         self.check_retained_remote_catalogue(caller, retained)?;
         check_pair()?;
-        let page = self.registry.read(&owner(caller), &request)?;
+        let page = self
+            .registry
+            .read_workbench_messages(&owner(caller), &request, &before.1)?;
         if page.state != ProjectionState::Ready
             || page.source != request.source
             || page.resource_kind != request.resource_kind
@@ -1236,18 +1238,10 @@ fn workbench_messages(
         if session_key != verified_key || native_session_id != native_id {
             return Err(error("REMOTE_HISTORY_SOURCE_CHANGED"));
         }
-        let assistant = match role.as_str() {
-            "user" => false,
-            "assistant" => true,
-            _ => continue,
-        };
-        if !assistant
-            && ["<local-command-caveat>", "<local-command-stdout>"]
-                .iter()
-                .any(|prefix| text.trim_start().starts_with(prefix))
-        {
+        if !super::registry::workbench_message_visible(&role, &text) {
             continue;
         }
+        let assistant = role == "assistant";
         let mut end = text.len().min(4096);
         while !text.is_char_boundary(end) {
             end -= 1;

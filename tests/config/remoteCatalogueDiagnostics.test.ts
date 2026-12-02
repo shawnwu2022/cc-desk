@@ -109,3 +109,11 @@ it('validates compact dialogue without serializing and reparsing the message fra
   expect(parse).toContain('rows.length() > HISTORY_PAGE_SIZE')
   expect(parse).toContain('.length > 4096')
 })
+
+it('paginates the remote conversation only after filtering and validating exact message identities', () => {
+  const registry = readFileSync('src-tauri/src/cli/native_projection/registry.rs', 'utf8')
+  const service = readFileSync('src-tauri/src/cli/native_projection/service.rs', 'utf8')
+  expect(service).toContain('read_workbench_messages(&owner(caller), &request, &before.1)?')
+  expect(registry).toMatch(/retain_workbench_messages\(&mut items, native_id, verified_key\)\?;[\s\S]*?history_page\(&snapshot, request\)/)
+  expect(registry).toMatch(/fn retain_workbench_messages\([\s\S]*?items\.iter\(\)\.any\([\s\S]*?native_session_id == native_id && session_key == verified_key[\s\S]*?items\.retain\(/)
+})
