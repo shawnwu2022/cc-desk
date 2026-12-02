@@ -1307,7 +1307,10 @@ public final class MainActivity extends Activity {
             if (!nameMatches) return false;
             LinearLayout card = home.card(target);
             home.title(card, name, 20, true);
-            home.status(card, "已保存 · 配对凭据尚未验证", false);
+            boolean checking = restoringDevices || desktop.localId.equals(recheckingSavedDesktop);
+            home.status(card, checking ? "正在验证本机配对凭据…" : "已保存 · 配对凭据尚未验证", checking);
+            if (backend != null && !checking)
+                home.action(card, "前往设备验证配对", false, () -> navigateHome(false));
             return true;
         }
         DesktopBackend.State state = backend.state(desktop);

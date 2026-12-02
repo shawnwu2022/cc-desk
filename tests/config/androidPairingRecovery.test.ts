@@ -71,3 +71,10 @@ it('resumes pending local verification on the existing foreground maintenance ti
   expect(tick).toMatch(/if \(!active \|\| !projectionForeground\) return;\s*restoreInitialDevices\(\);/)
   expect(tick).toContain('postDelayed(retryOrdinarySessions, ORDINARY_RETRY_MS)')
 })
+
+it('routes a saved but unverified session device to its existing credentials recheck', () => {
+  const start = activity.indexOf('private boolean renderDesktop(')
+  const unverified = activity.slice(start, activity.indexOf('DesktopBackend.State state =', start))
+  expect(unverified).toMatch(/if \(!canUseDesktop\(desktop\)\)[\s\S]*if \(backend != null && !checking\)[\s\S]*home\.action\(card, "前往设备验证配对", false, \(\) -> navigateHome\(false\)\);/)
+  expect(unverified).not.toMatch(/loadShares|showPairingOptions|recheckSavedDesktop\(/)
+})
