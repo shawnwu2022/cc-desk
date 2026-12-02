@@ -192,3 +192,11 @@ it('restores only the lifecycle chip when Android recreates the active session p
   expect(ui).toMatch(/if \(showingSessions && state != null\)\s*restoredSessionFilter = WorkbenchFilter\.fromSavedName\(state\.getString\(HOME_SESSION_FILTER\)\);/)
   expect(ui).toMatch(/filter = restore == null \? restoredSessionFilter : restore\.filter;\s*restoredSessionFilter = WorkbenchFilter\.ALL;/)
 })
+
+it('AndroidSessionBrowser_LocalManagementSubmitRefusalDoesNotWaitOrReportNetworkFailure', () => {
+  const backend = readFileSync('android-client/src/cn/ccdesk/android/NativeDesktopBackend.java', 'utf8')
+  const submit = backend.slice(backend.indexOf('private void submitManagedMetadata('), backend.indexOf('private static List<ManagementItem> parseManagementRows('))
+  expect(submit).toMatch(/if \(!nativeSubmitManagement\(c\.share, item\.reference, action\)\) \{\s*c\.managementOutcome = MobileManagementReceipt\.SELECTION_CHANGED;\s*stopObserver\(c, State\.DISCONNECTED\);\s*return;\s*\}/)
+  expect(submit.indexOf('stopObserver(c, State.DISCONNECTED)')).toBeLessThan(submit.indexOf('c.state = State.MANAGEMENT_WAITING'))
+  expect(submit.match(/nativeSubmitManagement\(/g)).toHaveLength(1)
+})

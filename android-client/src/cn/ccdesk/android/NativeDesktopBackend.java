@@ -966,7 +966,11 @@ final class NativeDesktopBackend implements DesktopBackend {
                 org.json.JSONObject body = new org.json.JSONObject().put("action", kind);
                 if (title != null) body.put("title", title);
                 byte[] action = body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                if (!nativeSubmitManagement(c.share, item.reference, action)) return;
+                if (!nativeSubmitManagement(c.share, item.reference, action)) {
+                    c.managementOutcome = MobileManagementReceipt.SELECTION_CHANGED;
+                    stopObserver(c, State.DISCONNECTED);
+                    return;
+                }
                 c.requestedProjection = "reconnect".equals(kind);
                 c.requestedControl = "control".equals(kind) || "resume".equals(kind);
                 if (c.requestedControl) c.selectedOffer = new Offer(c.share, "", item.title, Role.CONTROLLER);
