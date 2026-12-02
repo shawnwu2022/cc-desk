@@ -21,6 +21,7 @@ import java.util.UUID;
 
 public final class MainActivity extends Activity {
     private static final String HOME_SESSIONS = "home.sessions";
+    private static final String HOME_SESSION_FILTER = "home.sessionFilter";
     private static final String HOME_SETTINGS = "home.settings";
     private static final String HOME_SETTINGS_RETURN = "home.settingsReturn";
     private static final String HOME_PROJECTS = "home.projects";
@@ -58,6 +59,7 @@ public final class MainActivity extends Activity {
     private DesktopStore store;
     private NativeDesktopBackend backend;
     private boolean restoringDevices;
+    private WorkbenchFilter restoredSessionFilter = WorkbenchFilter.ALL;
     private UUID recheckingSavedDesktop;
     private boolean pairingPending;
     private boolean enrollmentStarted;
@@ -96,6 +98,8 @@ public final class MainActivity extends Activity {
         }
         showingProjects = !showingSettings && state != null && state.getBoolean(HOME_PROJECTS, false);
         showingSessions = !showingSettings && !showingProjects && (state == null || state.getBoolean(HOME_SESSIONS, true));
+        if (showingSessions && state != null)
+            restoredSessionFilter = WorkbenchFilter.fromSavedName(state.getString(HOME_SESSION_FILTER));
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setDecorFitsSystemWindows(false);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
@@ -144,6 +148,8 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putBoolean(HOME_SESSIONS, showingSessions);
+        if (showingSessions && sessionBrowser != null)
+            state.putString(HOME_SESSION_FILTER, sessionBrowser.filter.name());
         state.putBoolean(HOME_SETTINGS, showingSettings);
         if (showingSettings) state.putString(HOME_SETTINGS_RETURN, settingsReturn.name());
         state.putBoolean(HOME_PROJECTS, showingProjects);
@@ -571,7 +577,7 @@ public final class MainActivity extends Activity {
         private final Button searchToggle;
         private final Button archives;
         private final Button[] lifecycleFilters;
-        private WorkbenchFilter filter = WorkbenchFilter.ALL;
+        private WorkbenchFilter filter;
         private boolean searchOpen;
         private final EditText search;
         private final Button clear;
@@ -589,10 +595,9 @@ public final class MainActivity extends Activity {
         SessionBrowser(List<DesktopBackend.Desktop> rows, WorkbenchScope renderedScope, SessionBrowser restore) {
             this.rows = rows;
             this.renderedScope = renderedScope;
-            if (restore != null) {
-                filter = restore.filter;
-                searchOpen = restore.searchOpen;
-            }
+            filter = restore == null ? restoredSessionFilter : restore.filter;
+            restoredSessionFilter = WorkbenchFilter.ALL;
+            searchOpen = restore != null && restore.searchOpen;
             toolbar = home.workbenchToolbar(content, true);
             scope = home.compactAction(toolbar, "全部电脑 ▾", true, () -> chooseSessionDevice(this.rows));
             home.workbenchScope(scope);

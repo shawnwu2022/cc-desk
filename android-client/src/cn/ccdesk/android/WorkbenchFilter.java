@@ -9,6 +9,12 @@ enum WorkbenchFilter {
     WorkbenchFilter(String label) { this.label = label; }
     String label() { return label; }
 
+    static WorkbenchFilter fromSavedName(String name) {
+        if (OPEN.name().equals(name)) return OPEN;
+        if (CLOSED.name().equals(name)) return CLOSED;
+        return ALL;
+    }
+
     static String displayLabel(String lifecycle) {
         if (OPEN.includes(lifecycle)) return OPEN.label();
         if (CLOSED.includes(lifecycle)) return CLOSED.label();
