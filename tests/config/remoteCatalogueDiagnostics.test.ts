@@ -97,3 +97,15 @@ it('does not scan the remote reference table while confirming a history page', (
   expect(resolve).toContain('by_locator.get(&locator)')
   expect(resolve).not.toMatch(/\.iter\(|\.filter\(/)
 })
+
+it('validates compact dialogue without serializing and reparsing the message frame', () => {
+  const source = readFileSync('android-client/src/cn/ccdesk/android/NativeDesktopBackend.java', 'utf8')
+  const from = source.indexOf('    private static DialogueSnapshot parseDialogue(')
+  const end = source.indexOf('    void readHistory(', from)
+  expect(from >= 0 && end > from).toBe(true)
+  const parse = source.slice(from, end)
+  expect(parse).not.toContain('wire.toString()')
+  expect(parse).toContain('parseHistoryMessages(rows, (boolean) more)')
+  expect(parse).toContain('rows.length() > HISTORY_PAGE_SIZE')
+  expect(parse).toContain('.length > 4096')
+})

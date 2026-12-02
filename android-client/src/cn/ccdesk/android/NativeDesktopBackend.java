@@ -664,8 +664,8 @@ final class NativeDesktopBackend implements DesktopBackend {
             return new DialogueSnapshot(pageOffset, null);
         }
         if (!(messages instanceof org.json.JSONArray)) throw new org.json.JSONException("Invalid dialogue");
-        wire.remove("offset");
-        return new DialogueSnapshot(pageOffset, parseHistory(wire.toString()));
+        org.json.JSONArray rows = (org.json.JSONArray) messages;
+        return new DialogueSnapshot(pageOffset, parseHistoryMessages(rows, (boolean) more));
     }
 
     private static HistoryPage parseHistory(String input) throws org.json.JSONException {
@@ -674,8 +674,14 @@ final class NativeDesktopBackend implements DesktopBackend {
         org.json.JSONObject root = new org.json.JSONObject(input);
         org.json.JSONArray rows = root.getJSONArray("messages");
         Object more = root.get("has_more");
-        if (root.length() != 2 || rows.length() > HISTORY_PAGE_SIZE || !(more instanceof Boolean))
+        if (root.length() != 2 || !(more instanceof Boolean))
             throw new org.json.JSONException("Invalid transcript");
+        return parseHistoryMessages(rows, (boolean) more);
+    }
+
+    private static HistoryPage parseHistoryMessages(org.json.JSONArray rows, boolean more)
+            throws org.json.JSONException {
+        if (rows.length() > HISTORY_PAGE_SIZE) throw new org.json.JSONException("Invalid transcript");
         List<HistoryMessage> messages = new java.util.ArrayList<>();
         for (int i = 0; i < rows.length(); i++) {
             org.json.JSONObject row = rows.getJSONObject(i);
@@ -687,7 +693,7 @@ final class NativeDesktopBackend implements DesktopBackend {
                 throw new org.json.JSONException("Invalid message");
             messages.add(new HistoryMessage((boolean)role, (String)text, (boolean)truncated));
         }
-        return new HistoryPage(messages, (boolean)more);
+        return new HistoryPage(messages, more);
     }
 
     void readHistory(Desktop desktop, IdentityProvider keys, CatalogueRow row, int offset,
