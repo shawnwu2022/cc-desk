@@ -974,6 +974,7 @@ public final class MainActivity extends Activity {
 
     private void retryOrdinarySessionsWhileForeground() {
         if (!active || !projectionForeground) return;
+        restoreInitialDevices();
         if (backend != null && controlPanel == null) {
             try {
                 for (DesktopBackend.Desktop row : ordinaryReadOrder()) {

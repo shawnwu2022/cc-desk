@@ -65,3 +65,9 @@ it('retries skipped cold-start pairing verification from the unreadable device i
   expect(activity).toMatch(/super\.onStart\(\);\s*restoreInitialDevices\(\);/)
   expect(activity).toMatch(/home\.action\(card, "重试", true, \(\) -> \{\s*restoreInitialDevices\(\);\s*render\(\);\s*\}\)/)
 })
+
+it('resumes pending local verification on the existing foreground maintenance tick', () => {
+  const tick = activity.slice(activity.indexOf('private void retryOrdinarySessionsWhileForeground()'), activity.indexOf('private void schedulePreparingCatalogueRetry('))
+  expect(tick).toMatch(/if \(!active \|\| !projectionForeground\) return;\s*restoreInitialDevices\(\);/)
+  expect(tick).toContain('postDelayed(retryOrdinarySessions, ORDINARY_RETRY_MS)')
+})
