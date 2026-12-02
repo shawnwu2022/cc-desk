@@ -614,6 +614,7 @@ public final class MainActivity extends Activity {
         private final LinearLayout results;
         private final WorkbenchFlatCatalogue<DesktopBackend.Desktop, NativeDesktopBackend.CatalogueRow>
             flatCatalogue = new WorkbenchFlatCatalogue<>();
+        private boolean paintedFlat;
 
         SessionBrowser(List<DesktopBackend.Desktop> rows, WorkbenchScope renderedScope, SessionBrowser restore) {
             this.rows = rows;
@@ -843,14 +844,14 @@ public final class MainActivity extends Activity {
             clear.setVisibility(hasText ? android.view.View.VISIBLE : android.view.View.GONE);
             String query = SessionTitleFilter.normalize(search.getText());
             List<WorkbenchFlatCatalogue.Source<DesktopBackend.Desktop, NativeDesktopBackend.CatalogueRow>> sources =
-                chosen == null ? flatCatalogueSources() : null;
-            if (flatCatalogue.alreadyPainted(sources, query, filter)) {
+                projectionForeground ? flatCatalogueSources(chosen) : null;
+            boolean flat = chosen == null && sources != null;
+            if (paintedFlat == flat && flatCatalogue.alreadyPainted(sources, query, filter)) {
                 if (!preserveScroll) scrollResultGeneration++;
                 return;
             }
             long generation = ++scrollResultGeneration;
-            boolean flat = sources != null;
-            if (!flat || !projectionForeground) flatCatalogue.clear();
+            if (sources == null) flatCatalogue.clear();
             results.removeAllViews();
             SessionSearchCoverage coverage = new SessionSearchCoverage();
             boolean matched = flat && renderGlobalCatalogue(sources, query, coverage);
@@ -859,6 +860,8 @@ public final class MainActivity extends Activity {
                 String name = displayName(rows, row);
                 try { matched |= renderDesktop(results, row, name, query, coverage, filter); }
                 catch (RuntimeException denied) {
+                    sources = null;
+                    flatCatalogue.clear();
                     coverage.add(SessionSearchCoverage.Device.NOT_CONNECTED);
                     if (!SessionTitleFilter.matches(query, name, null)) continue;
                     matched = true;
@@ -874,8 +877,10 @@ public final class MainActivity extends Activity {
                 home.body(card, "只搜索此范围内的电脑名称和当前可见的会话标题。", 15);
                 home.action(card, "清除搜索", false, () -> search.setText(""));
             }
-            if (flat && projectionForeground) flatCatalogue.remember(sources, query, filter);
-            else if (flat) flatCatalogue.clear();
+            if (sources != null) {
+                flatCatalogue.remember(sources, query, filter);
+                paintedFlat = flat;
+            }
             if (preserveScroll && projectionForeground && savedScroll > 0) {
                 page.scroll.post(() -> {
                     if (canRestoreScroll(page, generation) && query.equals(SessionTitleFilter.normalize(search.getText())))
@@ -884,10 +889,10 @@ public final class MainActivity extends Activity {
             }
         }
         private List<WorkbenchFlatCatalogue.Source<DesktopBackend.Desktop, NativeDesktopBackend.CatalogueRow>>
-                flatCatalogueSources() {
+                flatCatalogueSources(DesktopBackend.Desktop chosen) {
             List<WorkbenchFlatCatalogue.Source<DesktopBackend.Desktop, NativeDesktopBackend.CatalogueRow>> sources =
-                new java.util.ArrayList<>(rows.size());
-            for (DesktopBackend.Desktop desktop : rows) {
+                new java.util.ArrayList<>(chosen == null ? rows.size() : 1);
+            for (DesktopBackend.Desktop desktop : chosen == null ? rows : java.util.Collections.singletonList(chosen)) {
                 if (!canUseDesktop(desktop) || backend.state(desktop) != DesktopBackend.State.CATALOGUE_READY
                     || backend.archiveCatalogue(desktop)) return null;
                 List<NativeDesktopBackend.CatalogueRow> published = backend.catalogueRows(desktop);

@@ -67,7 +67,7 @@ it('AndroidSessionBrowser_SystemRecolorReusesOnlyLiveMatchingWorkbenchState', ()
 
 it('AndroidSessionBrowser_QueuedScrollBelongsToLatestForegroundResult', () => {
   const main = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
-  const paint = main.slice(main.indexOf('private boolean canRestoreScroll('), main.indexOf('flatCatalogueSources() {'))
+  const paint = main.slice(main.indexOf('private boolean canRestoreScroll('), main.indexOf('flatCatalogueSources(DesktopBackend.Desktop chosen) {'))
   expect(paint).toMatch(/active && projectionForeground && home == page && sessionBrowser == this\s+&& scrollResultGeneration == generation/)
   expect(paint).toMatch(/alreadyPainted\(sources, query, filter\)\) \{\s+if \(!preserveScroll\) scrollResultGeneration\+\+;\s+return;/)
   expect(paint).toContain('long generation = ++scrollResultGeneration')
@@ -272,4 +272,14 @@ it('keeps only the history dialog shell when the desktop disconnects transiently
   expect(offline.match(/setEnabled\(false\)/g)).toHaveLength(2)
   expect(offline).toContain('refreshTranscriptCatalogue(dialog, desktop, archived)')
   expect(offline).not.toContain('backend.readHistory')
+})
+
+it('keeps an unchanged ordinary single-desktop catalogue without changing its layout', () => {
+  const main = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
+  const paint = main.slice(main.indexOf('private void renderResults('), main.indexOf('private boolean renderGlobalCatalogue('))
+  expect(paint).toContain('flatCatalogueSources(chosen)')
+  expect(paint).toContain('boolean flat = chosen == null && sources != null;')
+  expect(paint).toContain('paintedFlat == flat && flatCatalogue.alreadyPainted(sources, query, filter)')
+  expect(paint).toMatch(/for \(DesktopBackend\.Desktop desktop : chosen == null \? rows : java\.util\.Collections\.singletonList\(chosen\)\)/)
+  expect(paint).toMatch(/if \(sources != null\) \{\s*flatCatalogue\.remember\(sources, query, filter\);\s*paintedFlat = flat;/)
 })
