@@ -2277,6 +2277,7 @@ fn remote_catalogue_accepts_bounded_claude_display_sampling_with_exact_archive_i
             || Ok(()),
             |request| registry.read_background_history(&owner(), request, &receipt),
             Some(&archive),
+            false,
         )
         .unwrap();
     let mut inventory = cc_desk_remote_security::session_catalogue::OrdinaryPortfolio::default();

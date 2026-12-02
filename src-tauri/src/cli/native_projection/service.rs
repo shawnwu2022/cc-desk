@@ -982,6 +982,7 @@ impl ProjectionService {
         epoch: crate::cli::types::WireU64,
         check_pair: impl Fn() -> Result<(), SafeError>,
         background_cancelled: Option<&dyn Fn() -> bool>,
+        full_phone: bool,
     ) -> Result<Vec<cc_desk_remote_security::session_catalogue::SourceRow>, SafeError> {
         use cc_desk_remote_security::workspace_display::{ProjectDisplayAlias, WorkspaceProvider};
         let rows = self.read_remote_history_with_lane(
@@ -990,6 +991,7 @@ impl ProjectionService {
             epoch,
             &check_pair,
             background_cancelled,
+            full_phone,
         )?;
         let document = self.launch.repository().read()?;
         let provider = match retained.source().cli {
@@ -1139,7 +1141,7 @@ impl ProjectionService {
         epoch: crate::cli::types::WireU64,
         check_pair: impl Fn() -> Result<(), SafeError>,
     ) -> Result<Vec<super::catalogue_history_source::ScopedHistoryRow>, SafeError> {
-        self.read_remote_history_with_lane(caller, retained, epoch, check_pair, None)
+        self.read_remote_history_with_lane(caller, retained, epoch, check_pair, None, false)
     }
 
     #[cfg(all(windows, feature = "remote-observer"))]
@@ -1150,6 +1152,7 @@ impl ProjectionService {
         epoch: crate::cli::types::WireU64,
         check_pair: impl Fn() -> Result<(), SafeError>,
         background_cancelled: Option<&dyn Fn() -> bool>,
+        full_phone: bool,
     ) -> Result<Vec<super::catalogue_history_source::ScopedHistoryRow>, SafeError> {
         let caller_owner = owner(caller);
         let background = background_cancelled.map(super::registry::BackgroundHistory::new);
@@ -1190,6 +1193,7 @@ impl ProjectionService {
                 None => self.registry.read(&caller_owner, request),
             },
             before.as_ref(),
+            full_phone,
         )?;
         check_pair()?;
         if before.is_some() && snapshot()? != before {
