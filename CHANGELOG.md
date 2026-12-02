@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.28.0-rc.26] - 2026-12-02
+
+### Fixed
+
+- Retry deferred local pairing verification when the saved device list becomes readable again.
+- Report unsuccessful manual pairing rechecks and preserve the existing pairing.
+- Keep the lifecycle filter during Android activity recreation without persisting search or session data.
+- Preserve the current history page on a temporary pagination failure and prioritize the selected desktop during initial catalogue loading.
+
+### Validation scope
+
+- Test candidate. Physical handset reconnect, opening history and live state synchronization remain unverified.
+
+
 ## [0.28.0-rc.25] - 2026-12-02
 
 ### Fixed

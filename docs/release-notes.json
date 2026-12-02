@@ -1,6 +1,10 @@
 {
   "schemaVersion": 1,
   "releases": {
+    "0.28.0-rc.26": {
+      "en": "Android session recovery and clearer status\n\n- When the saved device list becomes readable again, the app retries verification of the original pairing without asking you to pair again.\n- The app reports an unsuccessful manual pairing check and keeps the saved pairing record.\n- Session browsing keeps the selected lifecycle filter when Android recreates the screen. Search text and session contents are not saved.\n- Test channel only. Physical-device reconnect, history opening and live status synchronization remain unverified.",
+      "zh": "安卓会话恢复与状态提示\n\n- 本机设备列表恢复可读后，应用会补做原配对校验，不用重新配对。\n- 手动重验失败时会明确提示，保留原配对记录。\n- 安卓重建会话页面时保留会话类别筛选，不保存搜索词或会话正文。\n- 测试版。重开后重连、打开历史和实时状态同步尚未完成真机验证。"
+    },
     "0.28.0-rc.25": {
       "en": "Android remote session recovery\n\n- If history cannot be opened, refresh the current session list before choosing the session again.\n- When a session changed before Rename or Close was sent, the app now explains that the action was not sent.\n- A saved device can recheck its original local pairing receipt without pairing again.\n- Test channel only. Opening sessions, live status and reconnect are not yet verified on a physical handset.",
       "zh": "安卓远程会话恢复\n\n- 历史打不开时，可刷新当前会话列表后重新选择。\n- 改名或关闭前如果会话已经变化，App 会提示操作未执行，不会自动重发。\n- 已保存的设备可以重新验证本机配对凭据，不用重新配对。\n- 测试版。打开会话、实时状态同步和重开后重连仍未做手机真机验收。"
