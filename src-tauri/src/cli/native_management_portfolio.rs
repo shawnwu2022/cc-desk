@@ -72,6 +72,7 @@ impl NativeRuntime {
         epoch: WireU64,
         offset: u32,
         original: Option<&crate::cli::run_registry::RunKey>,
+        lock_cancelled: &dyn Fn() -> bool,
         check_pair: impl Fn() -> Result<(), SafeError>,
     ) -> Result<cc_desk_remote_security::workbench_history::TranscriptPage, SafeError> {
         use cc_desk_remote_security::workbench_history::{HistoryMessage, TranscriptPage};
@@ -98,6 +99,7 @@ impl NativeRuntime {
             epoch,
             offset,
             original,
+            lock_cancelled,
             check,
         )?;
         Ok(TranscriptPage {

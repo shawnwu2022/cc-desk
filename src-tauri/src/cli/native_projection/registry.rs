@@ -926,7 +926,7 @@ impl ScopeRegistry {
         owner: &Owner,
         request: &ReadRequest,
     ) -> Result<ProjectionResult, SafeError> {
-        self.read_projection(owner, request, None)
+        self.read_projection(owner, request, None, None)
     }
 
     #[cfg(any(test, all(windows, feature = "remote-observer")))]
@@ -939,7 +939,24 @@ impl ScopeRegistry {
         if request.resource_kind != ResourceKind::History {
             return Err(safe("FORBIDDEN"));
         }
-        self.read_projection(owner, request, Some(receipt))
+        self.read_projection(owner, request, Some(receipt), None)
+    }
+
+    #[cfg(all(windows, feature = "remote-observer"))]
+    pub(super) fn read_workbench_messages(
+        &self,
+        owner: &Owner,
+        request: &ReadRequest,
+        verified_key: &str,
+    ) -> Result<ProjectionResult, SafeError> {
+        if request.resource_kind != ResourceKind::Messages {
+            return Err(safe("FORBIDDEN"));
+        }
+        let native_id = request
+            .session_id
+            .as_deref()
+            .ok_or_else(|| safe("REMOTE_HISTORY_SOURCE_CHANGED"))?;
+        self.read_projection(owner, request, None, Some((native_id, verified_key)))
     }
 
     fn read_projection(
@@ -947,6 +964,7 @@ impl ScopeRegistry {
         owner: &Owner,
         request: &ReadRequest,
         background: Option<&BackgroundHistory<'_>>,
+        workbench_identity: Option<(&str, &str)>,
     ) -> Result<ProjectionResult, SafeError> {
         use super::wire::ProjectionState;
         use std::sync::atomic::Ordering;
@@ -979,7 +997,13 @@ impl ScopeRegistry {
                     None
                 }
             })
-            .map_err(|_| safe("SOURCE_BUSY"))?;
+            .map_err(|_| {
+                safe(if background.is_some() {
+                    "SOURCE_BACKGROUND_BUSY"
+                } else {
+                    "SOURCE_BUSY"
+                })
+            })?;
         struct Permit<'a>(&'a std::sync::atomic::AtomicUsize);
         impl Drop for Permit<'_> {
             fn drop(&mut self) {
@@ -1085,7 +1109,10 @@ impl ScopeRegistry {
                 Ok(items)
             });
             match result {
-                Ok(items) => {
+                Ok(mut items) => {
+                    if let Some((native_id, verified_key)) = workbench_identity {
+                        retain_workbench_messages(&mut items, native_id, verified_key)?;
+                    }
                     let mut snapshot = HistorySnapshot {
                         source: scope.source.clone(),
                         request_epoch: request.request_epoch,
@@ -1296,6 +1323,32 @@ fn unavailable(
         history_read_failures: vec![],
     })
 }
+pub(super) fn workbench_message_visible(role: &str, text: &str) -> bool {
+    role == "assistant"
+        || (role == "user"
+            && !["<local-command-caveat>", "<local-command-stdout>"]
+                .iter()
+                .any(|prefix| text.trim_start().starts_with(prefix)))
+}
+
+fn retain_workbench_messages(
+    items: &mut Vec<ResourceItem>,
+    native_id: &str,
+    verified_key: &str,
+) -> Result<(), SafeError> {
+    if items.iter().any(|item| {
+        !matches!(item, ResourceItem::Message { session_key, native_session_id, .. }
+            if native_session_id == native_id && session_key == verified_key)
+    }) {
+        return Err(safe("REMOTE_HISTORY_SOURCE_CHANGED"));
+    }
+    items.retain(|item| {
+        matches!(item, ResourceItem::Message { role, text, .. }
+        if workbench_message_visible(role, text))
+    });
+    Ok(())
+}
+
 fn history_page(snapshot: &HistorySnapshot, request: &ReadRequest) -> ProjectionResult {
     let end = (request.offset as usize).saturating_add(request.limit as usize);
     ProjectionResult {

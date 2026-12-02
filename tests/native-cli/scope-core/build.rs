@@ -73,6 +73,7 @@ fn main() {
             "is_lock_contention",
             "acquire_lock",
             "acquire_lock_with_label",
+            "acquire_lock_with_label_while",
             "SessionInfo",
             "SessionEntry",
             "SessionDirectoryEnumeration",

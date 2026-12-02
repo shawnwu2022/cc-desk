@@ -31,12 +31,12 @@ describe('prepared package version', () => {
       cargoLock: cargoLock?.match(/^version = "([^"]+)"$/m)?.[1],
       tauri: tauri.version,
     }).toEqual({
-      npm: '0.28.0-rc.25',
-      npmLock: '0.28.0-rc.25',
-      npmRootPackage: '0.28.0-rc.25',
-      cargo: '0.28.0-rc.25',
-      cargoLock: '0.28.0-rc.25',
-      tauri: '0.28.0-rc.25',
+      npm: '0.28.0-rc.26',
+      npmLock: '0.28.0-rc.26',
+      npmRootPackage: '0.28.0-rc.26',
+      cargo: '0.28.0-rc.26',
+      cargoLock: '0.28.0-rc.26',
+      tauri: '0.28.0-rc.26',
     })
   })
 
@@ -44,7 +44,7 @@ describe('prepared package version', () => {
   it('PackageVersion_Changelog_002', () => {
     const changelog = readFileSync('CHANGELOG.md', 'utf8')
     const headings = [...changelog.matchAll(/^## \[([^\]]+)\] - (.+)$/gm)]
-    expect(headings[0]?.[1]).toBe('0.28.0-rc.25')
+    expect(headings[0]?.[1]).toBe('0.28.0-rc.26')
     expect(headings[0]?.[2]).toBe('2026-12-02')
     expect(headings.find(match => match[1] === '0.18.0')?.[2])
       .toBe('2026-10-01 (unreleased test build)')

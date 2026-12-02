@@ -10,6 +10,12 @@ public final class WorkbenchFilterTest {
         }
         var values = (Object[]) rule.getDeclaredMethod("values").invoke(null);
         if (values.length != 3) throw new AssertionError("Expected All, Open, Closed");
+        var restore = rule.getDeclaredMethod("fromSavedName", String.class);
+        for (Object value : values) {
+            if (restore.invoke(null, value.toString()) != value) throw new AssertionError("Could not restore filter");
+        }
+        if (restore.invoke(null, (Object) null) != values[0] || restore.invoke(null, "INVALID") != values[0])
+            throw new AssertionError("Missing or invalid saved filter should show all");
         var allows = rule.getDeclaredMethod("includes", String.class);
         String[] states = {"open","closed","history","unknown",null};
         boolean[][] expected = {{true,true,true,true,true},{true,false,false,false,false},{false,true,false,false,false}};

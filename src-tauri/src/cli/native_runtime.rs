@@ -747,7 +747,8 @@ impl NativeRuntime {
         mode: cc_desk_remote_security::session_catalogue::ListMode,
         current: impl Fn() -> Result<(), SafeError>,
     ) -> Result<Vec<cc_desk_remote_security::session_catalogue::DisplayRow>, SafeError> {
-        let rows = self.read_owner_catalogue_rows(caller, retained, epoch, &current, None)?;
+        let rows =
+            self.read_owner_catalogue_rows(caller, retained, epoch, &current, None, false)?;
         let scope = std::collections::BTreeSet::from([retained.key()]);
         let projection = cc_desk_remote_security::session_catalogue::list(mode, &scope, &rows)
             .map_err(|_| error("REMOTE_CATALOGUE_SOURCE_CHANGED"))?;
@@ -769,36 +770,15 @@ impl NativeRuntime {
     }
 
     #[cfg(all(windows, feature = "remote-observer"))]
-    pub(crate) fn build_owner_ordinary_catalogue(
+    pub(crate) fn prepare_owner_catalogues(
         &self,
         caller: &CallerIdentity,
         portfolio: &ManagementPortfolio,
         epoch: super::types::WireU64,
         current: impl Fn() -> Result<(), SafeError>,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<Vec<cc_desk_remote_security::session_catalogue::RetainedCatalogueRow>, SafeError>
-    {
-        self.build_owner_catalogue_for(
-            caller,
-            portfolio,
-            epoch,
-            cc_desk_remote_security::session_catalogue::ListMode::Sessions,
-            current,
-            cancelled,
-        )
-    }
-
-    #[cfg(all(windows, feature = "remote-observer"))]
-    pub(crate) fn build_owner_catalogue_for(
-        &self,
-        caller: &CallerIdentity,
-        portfolio: &ManagementPortfolio,
-        epoch: super::types::WireU64,
-        mode: cc_desk_remote_security::session_catalogue::ListMode,
-        current: impl Fn() -> Result<(), SafeError>,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<Vec<cc_desk_remote_security::session_catalogue::RetainedCatalogueRow>, SafeError>
-    {
+        full_phone: bool,
+    ) -> Result<cc_desk_remote_security::session_catalogue::OrdinaryPortfolio, SafeError> {
         let check = || {
             current()?;
             self.check_owner_management_portfolio(caller, portfolio)
@@ -806,17 +786,20 @@ impl NativeRuntime {
         check()?;
         let mut snapshot = cc_desk_remote_security::session_catalogue::OrdinaryPortfolio::default();
         for retained in &portfolio.sources {
-            let rows =
-                self.read_owner_catalogue_rows(caller, retained, epoch, &check, Some(cancelled))?;
+            let rows = self.read_owner_catalogue_rows(
+                caller,
+                retained,
+                epoch,
+                &check,
+                Some(cancelled),
+                full_phone,
+            )?;
             snapshot
                 .push(retained.key(), rows)
                 .map_err(|_| error("REMOTE_CATALOGUE_READ_BUDGET"))?;
         }
-        let result = snapshot
-            .finish_retained_for(mode)
-            .map_err(|_| error("REMOTE_CATALOGUE_READ_BUDGET"))?;
         check()?;
-        Ok(result)
+        Ok(snapshot)
     }
 
     #[cfg(all(windows, feature = "remote-observer"))]
@@ -827,6 +810,7 @@ impl NativeRuntime {
         epoch: super::types::WireU64,
         current: impl Fn() -> Result<(), SafeError>,
         background_cancelled: Option<&dyn Fn() -> bool>,
+        full_phone: bool,
     ) -> Result<Vec<cc_desk_remote_security::session_catalogue::SourceRow>, SafeError> {
         self.binding()?.check_admitted(caller)?;
         let mut rows = self.projections.read_remote_catalogue_source(
@@ -835,6 +819,7 @@ impl NativeRuntime {
             epoch,
             &current,
             background_cancelled,
+            full_phone,
         )?;
         current()?;
         let source = retained.source();

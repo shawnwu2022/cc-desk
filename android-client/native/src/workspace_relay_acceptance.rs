@@ -649,7 +649,7 @@ async fn read_through_real_local_relay(
                 pair,
                 hc,
                 |seen| ready(seen == pair),
-                || ready(Ok(projected.clone())),
+                || ready(workbench_channel::PreparedProjects::encode(&projected)),
                 |mode| {
                     assert_eq!(mode, ListMode::Sessions);
                     ready(Ok(expected.clone()))

@@ -32,27 +32,41 @@ final class WorkbenchFlatCatalogue<D, R> {
         void paint(Source<D, R> source, R row);
     }
 
-    private static final class Entry<D, R> {
-        final Source<D, R> source;
+    private static final class Entry<R> {
+        final int sourceIndex;
         final R row;
+        final boolean open;
         final long activity;
+        private String searchTitle;
 
-        Entry(Source<D, R> source, R row, long activity) {
-            this.source = source;
+        Entry(int sourceIndex, R row, boolean open, long activity) {
+            this.sourceIndex = sourceIndex;
             this.row = row;
+            this.open = open;
             this.activity = activity;
+        }
+
+        boolean matchesTitle(String query, java.util.function.Function<R, String> title) {
+            if (searchTitle == null) searchTitle = SessionTitleFilter.normalize(title.apply(row));
+            return searchTitle.contains(query);
         }
     }
 
+    private List<Source<D, R>> orderedSources;
+    private List<Entry<R>> ordered;
     private List<Source<D, R>> displayed;
     private String query;
     private WorkbenchFilter filter;
 
     boolean alreadyPainted(List<Source<D, R>> current, String currentQuery, WorkbenchFilter currentFilter) {
-        if (displayed == null || current == null || displayed.size() != current.size()
-            || filter != currentFilter || !Objects.equals(query, currentQuery)) return false;
-        for (int i = 0; i < displayed.size(); i++)
-            if (!displayed.get(i).matches(current.get(i))) return false;
+
+        return filter == currentFilter && Objects.equals(query, currentQuery) && sameSources(displayed, current);
+    }
+
+    private boolean sameSources(List<Source<D, R>> before, List<Source<D, R>> current) {
+        if (before == null || current == null || before.size() != current.size()) return false;
+        for (int i = 0; i < before.size(); i++)
+            if (!before.get(i).matches(current.get(i))) return false;
         return true;
     }
 
@@ -63,22 +77,45 @@ final class WorkbenchFlatCatalogue<D, R> {
     }
 
     void clear() {
+        orderedSources = null;
+        ordered = null;
+        forgetDisplay();
+    }
+
+    void forgetDisplay() {
         displayed = null;
         query = null;
         filter = null;
     }
 
-    static <D, R> int paint(List<Source<D, R>> sources, String query, Predicate<R> includes,
-            java.util.function.Function<R, String> title, ToLongFunction<R> activity, Painter<D, R> painter) {
-        List<Entry<D, R>> ordered = new ArrayList<>();
-        for (Source<D, R> source : sources) {
-            boolean nameMatches = SessionTitleFilter.matches(query, source.name, null);
-            for (R row : source.rows)
-                if (includes.test(row) && (nameMatches || SessionTitleFilter.matches(query, null, title.apply(row))))
-                    ordered.add(new Entry<>(source, row, activity.applyAsLong(row)));
+private void prepareOrder(List<Source<D, R>> sources, Predicate<R> isOpen, ToLongFunction<R> activity) {
+        if (sameSources(orderedSources, sources)) return;
+        List<Entry<R>> next = new ArrayList<>();
+        for (int i = 0; i < sources.size(); i++) {
+            for (R row : sources.get(i).rows)
+                next.add(new Entry<>(i, row, isOpen.test(row), activity.applyAsLong(row)));
         }
-        ordered.sort((a, b) -> Long.compare(b.activity, a.activity));
-        for (Entry<D, R> entry : ordered) painter.paint(entry.source, entry.row);
-        return ordered.size();
+        next.sort(java.util.Comparator.<Entry<R>, Boolean>comparing(entry -> !entry.open)
+            .thenComparing((a, b) -> Long.compare(b.activity, a.activity)));
+        orderedSources = new ArrayList<>(sources);
+        ordered = next;
+    }
+
+    int paint(List<Source<D, R>> sources, String query, Predicate<R> includes,
+            java.util.function.Function<R, String> title, Predicate<R> isOpen,
+            ToLongFunction<R> activity, Painter<D, R> painter) {
+        prepareOrder(sources, isOpen, activity);
+        boolean[] nameMatches = new boolean[sources.size()];
+        for (int i = 0; i < sources.size(); i++)
+            nameMatches[i] = SessionTitleFilter.matches(query, sources.get(i).name, null);
+        int matched = 0;
+        for (Entry<R> entry : ordered) {
+            if (includes.test(entry.row) && (nameMatches[entry.sourceIndex]
+                    || entry.matchesTitle(query, title))) {
+                painter.paint(sources.get(entry.sourceIndex), entry.row);
+                matched++;
+            }
+        }
+        return matched;
     }
 }

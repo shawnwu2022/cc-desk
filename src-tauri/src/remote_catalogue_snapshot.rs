@@ -62,9 +62,9 @@ pub(crate) struct Snapshot<T> {
 pub(crate) struct Stamp(u64, Instant);
 
 struct Published<T> {
-    generation: u64,
+    stamp: Stamp,
     observed: Instant,
-    rows: Arc<[T]>,
+    rows: Arc<T>,
 }
 
 impl<T> Snapshot<T> {
@@ -83,42 +83,39 @@ impl<T> Snapshot<T> {
         self.fence.refresh.subscribe()
     }
 
-    pub(crate) fn read_versioned(&self) -> Option<(Stamp, Arc<[T]>)> {
+    pub(crate) fn read_versioned(&self) -> Option<(Stamp, Arc<T>)> {
         let generation = self.generation()?;
         let state = self.published.lock().ok()?;
         let published = state.as_ref()?;
-        if published.generation != generation || published.observed.elapsed() >= MAX_AGE {
+        if published.stamp.0 != generation || published.observed.elapsed() >= MAX_AGE {
             return None;
         }
         let rows = published.rows.clone();
-        let stamp = Stamp(generation, published.observed);
+        let stamp = published.stamp;
         drop(state);
         self.is_current(stamp).then_some((stamp, rows))
     }
 
     pub(crate) fn is_current(&self, stamp: Stamp) -> bool {
-        if self.generation() != Some(stamp.0) || stamp.1.elapsed() >= MAX_AGE {
+        if self.generation() != Some(stamp.0) {
             return false;
         }
         self.published.lock().ok().is_some_and(|state| {
             state
                 .as_ref()
-                .is_some_and(|p| Stamp(p.generation, p.observed) == stamp)
+                .is_some_and(|p| p.stamp == stamp && p.observed.elapsed() < MAX_AGE)
         }) && self.generation() == Some(stamp.0)
     }
 
     #[cfg(test)]
-    fn read(&self) -> Option<Arc<[T]>> {
+    fn read(&self) -> Option<Arc<T>> {
         self.read_versioned().map(|(_, rows)| rows)
     }
 
-    pub(crate) fn publish_observed(
-        &self,
-        generation: u64,
-        observed: Instant,
-        rows: Vec<T>,
-    ) -> bool {
-        let rows = Arc::from(rows);
+    pub(crate) fn publish_observed(&self, generation: u64, observed: Instant, rows: T) -> bool
+    where
+        T: PartialEq,
+    {
         // Acquire the fence first. A mutation starting after this publication
         // immediately makes its revision unreadable for every grant.
         let Ok(fence) = self.fence.state.lock() else {
@@ -134,10 +131,21 @@ impl<T> Snapshot<T> {
         let Ok(mut state) = self.published.lock() else {
             return false;
         };
+        if let Some(previous) = state.as_mut().filter(|value| value.stamp.0 == generation) {
+            if observed <= previous.observed {
+                return false;
+            }
+            // A routine scan can renew an unchanged, still-fresh value without
+            // changing the version of a response already on a slow connection.
+            if previous.observed.elapsed() < MAX_AGE && previous.rows.as_ref() == &rows {
+                previous.observed = observed;
+                return true;
+            }
+        }
         *state = Some(Published {
-            generation,
+            stamp: Stamp(generation, observed),
             observed,
-            rows,
+            rows: Arc::new(rows),
         });
         true
     }
@@ -149,7 +157,10 @@ impl<T> Snapshot<T> {
     }
 
     #[cfg(test)]
-    fn publish(&self, generation: u64, rows: Vec<T>) -> bool {
+    fn publish(&self, generation: u64, rows: T) -> bool
+    where
+        T: PartialEq,
+    {
         self.publish_observed(generation, Instant::now(), rows)
     }
 }
@@ -161,7 +172,7 @@ mod tests {
 
     #[test]
     fn cold_cache_does_not_publish_a_false_empty_inventory() {
-        let cache = Snapshot::<u32>::new(Arc::new(Fence::default()));
+        let cache = Snapshot::<Vec<u32>>::new(Arc::new(Fence::default()));
         let scan = cache.generation().unwrap();
         assert!(cache.read_versioned().is_none());
         assert!(cache.publish(scan, Vec::new()));
@@ -171,7 +182,7 @@ mod tests {
     #[test]
     fn recompute_wakes_after_last_mutation_and_launch_refresh_does_not_revoke_snapshot() {
         let fence = Arc::new(Fence::default());
-        let cache = Snapshot::<u32>::new(fence.clone());
+        let cache = Snapshot::<Vec<u32>>::new(fence.clone());
         let mut refresh = cache.subscribe_refresh();
         assert!(cache.publish(cache.generation().unwrap(), vec![1]));
         fence.request_refresh();
@@ -192,8 +203,26 @@ mod tests {
     }
 
     #[test]
+    fn identical_reconciliation_does_not_interrupt_a_slow_reply() {
+        let cache = Snapshot::<Vec<u32>>::new(Arc::new(Fence::default()));
+        let generation = cache.generation().unwrap();
+        let first = Instant::now() - Duration::from_secs(10);
+        assert!(cache.publish_observed(generation, first, vec![1, 2]));
+        let (in_flight, data) = cache.read_versioned().unwrap();
+        assert!(cache.publish(generation, vec![1, 2]));
+        let (_, refreshed) = cache.read_versioned().unwrap();
+        assert!(cache.is_current(in_flight));
+        assert!(Arc::ptr_eq(&data, &refreshed));
+        let mutation = cache.fence.begin_mutation();
+        assert!(!cache.is_current(in_flight));
+        drop(mutation);
+        assert!(cache.publish(cache.generation().unwrap(), vec![1, 2]));
+        assert!(!cache.is_current(in_flight));
+    }
+
+    #[test]
     fn old_in_flight_reply_fails_after_reconciliation() {
-        let cache = Snapshot::<u32>::new(Arc::new(Fence::default()));
+        let cache = Snapshot::<Vec<u32>>::new(Arc::new(Fence::default()));
         let generation = cache.generation().unwrap();
         let first = Instant::now() - Duration::from_secs(1);
         assert!(cache.publish_observed(generation, first, vec![1]));
@@ -205,7 +234,7 @@ mod tests {
 
     #[test]
     fn over_age_scan_does_not_become_a_new_snapshot() {
-        let cache = Snapshot::<u32>::new(Arc::new(Fence::default()));
+        let cache = Snapshot::<Vec<u32>>::new(Arc::new(Fence::default()));
         let scan = cache.generation().unwrap();
         assert!(!cache.publish_observed(scan, Instant::now() - MAX_AGE, vec![1]));
         assert!(cache.read().is_none());
@@ -213,7 +242,7 @@ mod tests {
 
     #[test]
     fn reads_previous_snapshot_without_waiting_for_blocked_desktop_scan() {
-        let cache = Arc::new(Snapshot::<u32>::new(Arc::new(Fence::default())));
+        let cache = Arc::new(Snapshot::<Vec<u32>>::new(Arc::new(Fence::default())));
         assert!(cache.read().is_none());
         assert!(cache.publish(cache.generation().unwrap(), vec![1]));
         let (ready, scanning) = std::sync::mpsc::channel();
@@ -234,7 +263,7 @@ mod tests {
 
     #[test]
     fn in_flight_scan_cannot_restore_invalidated_rows() {
-        let cache = Snapshot::<u32>::new(Arc::new(Fence::default()));
+        let cache = Snapshot::<Vec<u32>>::new(Arc::new(Fence::default()));
         let before = cache.generation().unwrap();
         assert!(cache.publish(before, vec![1, 2]));
         let mutation = cache.fence.begin_mutation();

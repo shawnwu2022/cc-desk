@@ -15,6 +15,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Android UI driver. Only the real retained Rust owner grants eligibility. */
 final class NativeDesktopBackend implements DesktopBackend {
+    private static final int FAST_HISTORY_POLLS = 5;
+    private static final long FAST_HISTORY_POLL_MS = 80;
     private final Activity activity;
     private final Runnable onChanged;
     private final java.util.function.Consumer<Desktop> onProjectionChanged;
@@ -132,11 +134,21 @@ final class NativeDesktopBackend implements DesktopBackend {
     }
 
     void restore(List<Desktop> candidates, IdentityProvider keys, Runnable completed) {
+        restoreNextSavedDesktop(candidates.iterator(), keys, completed);
+    }
+
+    private void restoreNextSavedDesktop(java.util.Iterator<Desktop> candidates, IdentityProvider keys,
+            Runnable completed) {
         if (closed.get()) return;
         executor.execute(() -> {
-            for (Desktop desktop : candidates) {
-                if (closed.get()) return;
-                verifySavedDesktop(desktop, keys);
+            if (closed.get()) return;
+            if (candidates.hasNext()) {
+                verifySavedDesktop(candidates.next(), keys);
+                // Let the UI enqueue work for the verified desktop before the next verification.
+                activity.runOnUiThread(() -> {
+                    if (!activity.isDestroyed()) restoreNextSavedDesktop(candidates, keys, completed);
+                });
+                return;
             }
             restoreInterrupted(keys);
             activity.runOnUiThread(() -> {
@@ -274,6 +286,11 @@ final class NativeDesktopBackend implements DesktopBackend {
         return c != null && verified(desktop) && c.state == State.CATALOGUE_READY && c.archiveCatalogue;
     }
 
+    boolean archiveCatalogueRequested(Desktop desktop) {
+        Connection c = paired.get(desktop.localId);
+        return c != null && verified(desktop) && c.archiveCatalogue;
+    }
+
     enum ProjectReadState { IDLE, LOADING, READY, BUSY, PREPARING, UNAVAILABLE }
     private static final int PROJECT_PREPARING_RETRY_LIMIT = 2;
 
@@ -325,6 +342,10 @@ final class NativeDesktopBackend implements DesktopBackend {
     }
 
     void loadProjects(Desktop desktop, IdentityProvider keys) {
+        loadProjects(desktop, keys, null);
+    }
+
+    void loadProjects(Desktop desktop, IdentityProvider keys, Runnable busy) {
         Connection c = paired.get(desktop.localId);
         if (!projectForeground || closed.get() || c == null || !verified(desktop)) return;
         executor.execute(() -> {
@@ -334,6 +355,7 @@ final class NativeDesktopBackend implements DesktopBackend {
                     c.projectReadState = ProjectReadState.BUSY;
                     changed();
                 }
+                if (busy != null) activity.runOnUiThread(busy);
                 return;
             }
             c.projects = Collections.emptyList();
@@ -493,7 +515,11 @@ final class NativeDesktopBackend implements DesktopBackend {
     void loadShares(Desktop desktop, IdentityProvider keys) { loadShares(desktop, keys, false); }
 
     void reloadForegroundCatalogue(Desktop desktop, IdentityProvider keys, java.util.function.BooleanSupplier epoch) {
-        loadShares(desktop, keys, false, false, null, null, null, epoch, null);
+        loadShares(desktop, keys, false, false, null, null, null, epoch, null, false);
+    }
+
+    void loadOrdinaryAutomatically(Desktop desktop, IdentityProvider keys, java.util.function.BooleanSupplier epoch) {
+        loadShares(desktop, keys, false, false, null, null, null, epoch, null, true);
     }
 
     void loadManagement(Desktop desktop, IdentityProvider keys) { loadShares(desktop, keys, false, true, null); }
@@ -510,7 +536,7 @@ final class NativeDesktopBackend implements DesktopBackend {
             || !((action == MobileSessionActions.RENAME && title != null)
                 || (open && (action == MobileSessionActions.CONTINUE_WRITABLE || action == MobileSessionActions.CLOSE))
                 || (closedRow && (action == MobileSessionActions.RESUME_CLOSED || action == MobileSessionActions.ARCHIVE)))) return;
-        loadShares(desktop, keys, false, true, row, action, title, null, notDispatched);
+        loadShares(desktop, keys, false, true, row, action, title, null, notDispatched, false);
     }
 
     void loadArchivedManagement(Desktop desktop, IdentityProvider keys) { loadShares(desktop, keys, true, true, null); }
@@ -530,20 +556,24 @@ final class NativeDesktopBackend implements DesktopBackend {
 
     private void loadShares(Desktop desktop, IdentityProvider keys, boolean archived, boolean management,
             CatalogueRow picked, MobileSessionActions direct, String title) {
-        loadShares(desktop, keys, archived, management, picked, direct, title, null, null);
+        loadShares(desktop, keys, archived, management, picked, direct, title, null, null, false);
     }
 
     private void loadShares(Desktop desktop, IdentityProvider keys, boolean archived, boolean management,
             CatalogueRow picked, MobileSessionActions direct, String title,
-            java.util.function.BooleanSupplier foreground, Runnable notDispatched) {
+            java.util.function.BooleanSupplier foreground, Runnable notDispatched, boolean automaticOrdinary) {
         Connection c = paired.get(desktop.localId);
         if (closed.get() || c == null || !verified(desktop)) return;
         executor.execute(() -> {
             if (closed.get()) return;
             if (picked == null && (c.share != 0 || c.observer != 0)) return;
-            if (foreground != null && (!foreground.getAsBoolean() || paired.get(desktop.localId) != c
-                    || !verified(desktop) || c.state != State.CATALOGUE_READY
-                    || c.archiveCatalogue || c.readingProjects)) return;
+            if (foreground != null) {
+                if (!foreground.getAsBoolean() || paired.get(desktop.localId) != c || !verified(desktop)
+                        || c.archiveCatalogue || c.readingProjects) return;
+                State current = c.state;
+                if (automaticOrdinary ? current != State.DISCONNECTED && current != State.UNAVAILABLE
+                        && current != State.CATALOGUE_PREPARING : current != State.CATALOGUE_READY) return;
+            }
             if (picked != null && (paired.get(desktop.localId) != c || !verified(desktop)
                     || c.share != 0 || c.observer != 0 || c.state != State.CATALOGUE_READY
                     || !c.catalogue.contains(picked))) {
@@ -551,6 +581,7 @@ final class NativeDesktopBackend implements DesktopBackend {
                 return;
             }
             c.requestedManagementReference = picked == null ? null : picked.reference;
+            c.catalogueActionNotDispatched = notDispatched;
             c.controlContext = picked == null ? "" : controlContext(picked.project, picked.provider);
             c.requestedCatalogueAction = direct;
             c.requestedCatalogueLifecycle = picked == null || direct == null ? null : picked.lifecycle;
@@ -643,8 +674,8 @@ final class NativeDesktopBackend implements DesktopBackend {
             return new DialogueSnapshot(pageOffset, null);
         }
         if (!(messages instanceof org.json.JSONArray)) throw new org.json.JSONException("Invalid dialogue");
-        wire.remove("offset");
-        return new DialogueSnapshot(pageOffset, parseHistory(wire.toString()));
+        org.json.JSONArray rows = (org.json.JSONArray) messages;
+        return new DialogueSnapshot(pageOffset, parseHistoryMessages(rows, (boolean) more));
     }
 
     private static HistoryPage parseHistory(String input) throws org.json.JSONException {
@@ -653,8 +684,14 @@ final class NativeDesktopBackend implements DesktopBackend {
         org.json.JSONObject root = new org.json.JSONObject(input);
         org.json.JSONArray rows = root.getJSONArray("messages");
         Object more = root.get("has_more");
-        if (root.length() != 2 || rows.length() > HISTORY_PAGE_SIZE || !(more instanceof Boolean))
+        if (root.length() != 2 || !(more instanceof Boolean))
             throw new org.json.JSONException("Invalid transcript");
+        return parseHistoryMessages(rows, (boolean) more);
+    }
+
+    private static HistoryPage parseHistoryMessages(org.json.JSONArray rows, boolean more)
+            throws org.json.JSONException {
+        if (rows.length() > HISTORY_PAGE_SIZE) throw new org.json.JSONException("Invalid transcript");
         List<HistoryMessage> messages = new java.util.ArrayList<>();
         for (int i = 0; i < rows.length(); i++) {
             org.json.JSONObject row = rows.getJSONObject(i);
@@ -666,7 +703,7 @@ final class NativeDesktopBackend implements DesktopBackend {
                 throw new org.json.JSONException("Invalid message");
             messages.add(new HistoryMessage((boolean)role, (String)text, (boolean)truncated));
         }
-        return new HistoryPage(messages, (boolean)more);
+        return new HistoryPage(messages, more);
     }
 
     void readHistory(Desktop desktop, IdentityProvider keys, CatalogueRow row, int offset,
@@ -693,7 +730,7 @@ final class NativeDesktopBackend implements DesktopBackend {
                     row.historyReference, offset);
                 if (c.share == 0 || closed.get()) { closeHistory(c); postHistory(completion, null); return; }
                 long owner = c.share;
-                schedule(() -> pollHistory(c, owner, completion));
+                scheduleHistoryPoll(c, owner, completion, 0);
             } catch (Exception | LinkageError denied) {
                 closeHistory(c);
                 postHistory(completion, null);
@@ -706,7 +743,17 @@ final class NativeDesktopBackend implements DesktopBackend {
         if (c != null && !closed.get()) executor.execute(() -> closeHistory(c));
     }
 
-    private void pollHistory(Connection c, long owner, java.util.function.Consumer<HistoryPage> completion) {
+    private void scheduleHistoryPoll(Connection c, long owner,
+            java.util.function.Consumer<HistoryPage> completion, int fastPollsDone) {
+        if (closed.get()) return;
+        int remaining = FAST_HISTORY_POLLS - fastPollsDone;
+        Runnable poll = () -> pollHistory(c, owner, completion, remaining > 0 ? fastPollsDone + 1 : fastPollsDone);
+        if (remaining > 0) executor.schedule(poll, FAST_HISTORY_POLL_MS, TimeUnit.MILLISECONDS);
+        else schedule(poll);
+    }
+
+    private void pollHistory(Connection c, long owner,
+            java.util.function.Consumer<HistoryPage> completion, int fastPollsDone) {
         if (closed.get()) return;
         if (!c.readingHistory || c.share != owner || !verified(c.desktop)) {
             postHistory(completion, null);
@@ -715,7 +762,10 @@ final class NativeDesktopBackend implements DesktopBackend {
         HistoryPage page = null;
         try {
             int state = nativeShareState(owner);
-            if (state == 1 || state == 4) { schedule(() -> pollHistory(c, owner, completion)); return; }
+            if (state == 1 || state == 4) {
+                scheduleHistoryPoll(c, owner, completion, fastPollsDone);
+                return;
+            }
             if (state == 13) page = parseHistory(nativeHistoryPage(owner));
         } catch (Exception | LinkageError ignored) { }
         closeHistory(c);
@@ -948,7 +998,10 @@ final class NativeDesktopBackend implements DesktopBackend {
                 org.json.JSONObject body = new org.json.JSONObject().put("action", kind);
                 if (title != null) body.put("title", title);
                 byte[] action = body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                if (!nativeSubmitManagement(c.share, item.reference, action)) return;
+                if (!nativeSubmitManagement(c.share, item.reference, action)) {
+                    finishUndispatchedManagement(c);
+                    return;
+                }
                 c.requestedProjection = "reconnect".equals(kind);
                 c.requestedControl = "control".equals(kind) || "resume".equals(kind);
                 if (c.requestedControl) c.selectedOffer = new Offer(c.share, "", item.title, Role.CONTROLLER);
@@ -958,6 +1011,13 @@ final class NativeDesktopBackend implements DesktopBackend {
                 changed();
             } catch (Exception | LinkageError denied) { stopObserver(c, State.UNAVAILABLE); }
         });
+    }
+
+    private void finishUndispatchedManagement(Connection c) {
+        Runnable callback = c.catalogueActionNotDispatched;
+        c.managementOutcome = MobileManagementReceipt.SELECTION_CHANGED;
+        stopObserver(c, State.DISCONNECTED);
+        if (callback != null) activity.runOnUiThread(callback);
     }
 
     private static List<ManagementItem> parseManagementRows(String input) throws org.json.JSONException {
@@ -1016,8 +1076,7 @@ final class NativeDesktopBackend implements DesktopBackend {
                             for (ManagementItem row : rows)
                                 if (java.security.MessageDigest.isEqual(row.reference, expected)) exact.add(row);
                             if (exact.size() != 1) {
-                                c.managementOutcome = MobileManagementReceipt.SELECTION_CHANGED;
-                                stopObserver(c, State.DISCONNECTED);
+                                finishUndispatchedManagement(c);
                                 return;
                             }
                             rows = Collections.unmodifiableList(exact);
@@ -1034,8 +1093,7 @@ final class NativeDesktopBackend implements DesktopBackend {
                         if (direct != null) {
                             if (rows.size() != 1 || rows.get(0).archived
                                 || !java.util.Objects.equals(expectedLifecycle, rows.get(0).lifecycle)) {
-                                c.managementOutcome = MobileManagementReceipt.SELECTION_CHANGED;
-                                stopObserver(c, State.DISCONNECTED);
+                                finishUndispatchedManagement(c);
                                 return;
                             }
                             String kind = direct == MobileSessionActions.RESUME_CLOSED ? "resume"
@@ -1458,6 +1516,7 @@ final class NativeDesktopBackend implements DesktopBackend {
         c.readingHistory = false;
         c.managementRows = Collections.emptyList();
         c.requestedManagementReference = null;
+        c.catalogueActionNotDispatched = null;
         c.requestedCatalogueAction = null;
         c.requestedCatalogueTitle = null;
         c.requestedCatalogueLifecycle = null;
@@ -1573,6 +1632,7 @@ final class NativeDesktopBackend implements DesktopBackend {
         boolean readingHistory;
         volatile List<ManagementItem> managementRows = Collections.emptyList();
         byte[] requestedManagementReference;
+        Runnable catalogueActionNotDispatched;
         MobileSessionActions requestedCatalogueAction;
         String requestedCatalogueTitle;
         String requestedCatalogueLifecycle;

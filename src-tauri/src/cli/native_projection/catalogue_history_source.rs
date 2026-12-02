@@ -15,6 +15,31 @@ use sha2::{Digest, Sha256};
 
 const PAGE: u16 = 200;
 
+fn catalogue_title(
+    cli: CliKind,
+    full_phone: bool,
+    title: String,
+    title_source: Option<TitleSource>,
+    title_unknown: Option<bool>,
+) -> String {
+    // Full workbench peers already have access to this session's history.
+    // Reuse only its desktop title, never read additional transcript data.
+    let desktop_claude = full_phone
+        && cli == CliKind::Claude
+        && matches!(title_source, Some(TitleSource::Ai | TitleSource::Prompt));
+    if title_unknown != Some(true)
+        && (matches!(title_source, Some(TitleSource::Custom)) || desktop_claude)
+    {
+        return cc_desk_remote_security::session_catalogue::fit_explicit_title(title);
+    }
+    match cli {
+        CliKind::Codex => "Codex session",
+        CliKind::Opencode => "OpenCode session",
+        _ => "Claude session",
+    }
+    .into()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ClaudeArchiveProject {
     pub(super) root: String,
@@ -36,6 +61,8 @@ impl ClaudeArchiveSnapshot {
         let mut total = 0usize;
         let mut bytes = 0usize;
         for (path, values) in stored {
+            let reuse_storage = values.len() > 1;
+            let mut storage = None;
             for value in values {
                 total += 1;
                 bytes = bytes.saturating_add(value.len()).saturating_add(path.len());
@@ -48,10 +75,14 @@ impl ClaudeArchiveSnapshot {
                     uuid::Uuid::parse_str(data.last()?).ok()
                 });
                 if let Some(id) = id {
-                    markers
-                        .entry(id)
-                        .or_default()
-                        .push((crate::store::normalize_path_str(&path), value));
+                    let storage_path = if reuse_storage {
+                        storage
+                            .get_or_insert_with(|| crate::store::normalize_path_str(&path))
+                            .clone()
+                    } else {
+                        crate::store::normalize_path_str(&path)
+                    };
+                    markers.entry(id).or_default().push((storage_path, value));
                 } else if payload.is_some_and(|marker| !is_opencode_archive_marker(marker)) {
                     return Err(error("REMOTE_CATALOGUE_SOURCE_UNAVAILABLE"));
                 }
@@ -319,7 +350,7 @@ impl RetainedHistory {
         claude: Option<&ClaudeArchiveSnapshot>,
     ) -> Result<Vec<SourceRow>, SafeError> {
         Ok(self
-            .read_scoped_history(epoch, current, read_page, claude)?
+            .read_scoped_history(epoch, current, read_page, claude, false)?
             .into_iter()
             .map(|entry| entry.display)
             .collect())
@@ -331,6 +362,7 @@ impl RetainedHistory {
         current: impl Fn() -> Result<(), SafeError>,
         read_page: impl Fn(&ReadRequest) -> Result<ProjectionResult, SafeError>,
         claude: Option<&ClaudeArchiveSnapshot>,
+        full_phone: bool,
     ) -> Result<Vec<ScopedHistoryRow>, SafeError> {
         let mut rows = Vec::new();
         let mut offset = 0u32;
@@ -462,21 +494,8 @@ impl RetainedHistory {
                     }
                     _ => continue,
                 };
-                // History preview titles can be derived from the first user
-                // message. Until owner-approved labels are integrated, keep
-                // those message-derived fields out of the paired catalogue.
-                let title = if matches!(title_source, Some(TitleSource::Custom))
-                    && title_unknown != Some(true)
-                {
-                    title
-                } else {
-                    match self.0.cli {
-                        CliKind::Codex => "Codex session",
-                        CliKind::Opencode => "OpenCode session",
-                        _ => "Claude session",
-                    }
-                    .into()
-                };
+                let title =
+                    catalogue_title(self.0.cli, full_phone, title, title_source, title_unknown);
                 rows.push(ScopedHistoryRow {
                     display: SourceRow {
                         source: admitted_source,
@@ -829,6 +848,54 @@ mod tests {
             updated_at: None,
             created_at: None,
         }
+    }
+
+    #[test]
+    fn full_phone_reuses_claude_display_title_without_changing_limited_sharing() {
+        for source in [TitleSource::Custom, TitleSource::Ai, TitleSource::Prompt] {
+            assert_eq!(
+                catalogue_title(
+                    CliKind::Claude,
+                    true,
+                    "Example title".into(),
+                    Some(source),
+                    None
+                ),
+                "Example title"
+            );
+        }
+        for source in [TitleSource::Ai, TitleSource::Prompt] {
+            assert_eq!(
+                catalogue_title(
+                    CliKind::Claude,
+                    false,
+                    "Example title".into(),
+                    Some(source),
+                    None
+                ),
+                "Claude session"
+            );
+            assert_eq!(
+                catalogue_title(
+                    CliKind::Claude,
+                    true,
+                    "Example title".into(),
+                    Some(source),
+                    Some(true)
+                ),
+                "Claude session"
+            );
+        }
+        assert_eq!(
+            catalogue_title(
+                CliKind::Codex,
+                true,
+                "Example title".into(),
+                Some(TitleSource::Prompt),
+                None
+            ),
+            "Codex session"
+        );
     }
 
     #[test]

@@ -3589,8 +3589,21 @@ pub(crate) fn acquire_lock_with_label(
     timeout: Duration,
     resource_label: &str,
 ) -> Result<()> {
+    acquire_lock_with_label_while(file, exclusive, timeout, resource_label, &|| false)
+}
+
+fn acquire_lock_with_label_while(
+    file: &File,
+    exclusive: bool,
+    timeout: Duration,
+    resource_label: &str,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<()> {
     let deadline = Instant::now() + timeout;
     loop {
+        if cancelled() {
+            bail!("projects state read cancelled");
+        }
         let r = if exclusive {
             file.try_lock()
         } else {
@@ -3931,9 +3944,28 @@ pub(crate) fn read_projects_state_locked(
     data_path: &Path,
     lock_path: &Path,
 ) -> Result<ProjectsState> {
-    let lock_file = open_projects_lock(lock_path)?;
+    read_projects_state_locked_while(data_path, lock_path, &|| false)
+}
 
-    acquire_lock(&lock_file, /*exclusive*/ false, Duration::from_secs(5))?;
+pub(crate) fn read_projects_state_locked_while(
+    data_path: &Path,
+    lock_path: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<ProjectsState> {
+    if cancelled() {
+        bail!("projects state read cancelled");
+    }
+    let lock_file = open_projects_lock(lock_path)?;
+    acquire_lock_with_label_while(
+        &lock_file,
+        false,
+        Duration::from_secs(5),
+        "projects.json",
+        cancelled,
+    )?;
+    if cancelled() {
+        bail!("projects state read cancelled");
+    }
     let state = get_projects_state_at(data_path).map(|mut state| {
         canonicalize_state(&mut state);
         state

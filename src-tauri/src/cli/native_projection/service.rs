@@ -982,6 +982,7 @@ impl ProjectionService {
         epoch: crate::cli::types::WireU64,
         check_pair: impl Fn() -> Result<(), SafeError>,
         background_cancelled: Option<&dyn Fn() -> bool>,
+        full_phone: bool,
     ) -> Result<Vec<cc_desk_remote_security::session_catalogue::SourceRow>, SafeError> {
         use cc_desk_remote_security::workspace_display::{ProjectDisplayAlias, WorkspaceProvider};
         let rows = self.read_remote_history_with_lane(
@@ -990,6 +991,8 @@ impl ProjectionService {
             epoch,
             &check_pair,
             background_cancelled,
+            background_cancelled,
+            full_phone,
         )?;
         let document = self.launch.repository().read()?;
         let provider = match retained.source().cli {
@@ -1030,11 +1033,20 @@ impl ProjectionService {
         epoch: crate::cli::types::WireU64,
         offset: u32,
         expected_run: Option<&crate::cli::run_registry::RunKey>,
+        lock_cancelled: &dyn Fn() -> bool,
         check_pair: impl Fn() -> Result<(), SafeError>,
     ) -> Result<(Vec<(bool, String, bool)>, bool), SafeError> {
         use super::wire::{ProjectionState, ResourceKind};
         let resolve = || {
-            let rows = self.read_remote_scoped_history(caller, retained, epoch, &check_pair)?;
+            let rows = self.read_remote_history_with_lane(
+                caller,
+                retained,
+                epoch,
+                &check_pair,
+                None,
+                Some(lock_cancelled),
+                false,
+            )?;
             let mut found = rows.into_iter().filter(|row| {
                 row.display.source == retained.key() && row.display.physical == physical
             });
@@ -1111,7 +1123,9 @@ impl ProjectionService {
         };
         self.check_retained_remote_catalogue(caller, retained)?;
         check_pair()?;
-        let page = self.registry.read(&owner(caller), &request)?;
+        let page = self
+            .registry
+            .read_workbench_messages(&owner(caller), &request, &before.1)?;
         if page.state != ProjectionState::Ready
             || page.source != request.source
             || page.resource_kind != request.resource_kind
@@ -1139,7 +1153,7 @@ impl ProjectionService {
         epoch: crate::cli::types::WireU64,
         check_pair: impl Fn() -> Result<(), SafeError>,
     ) -> Result<Vec<super::catalogue_history_source::ScopedHistoryRow>, SafeError> {
-        self.read_remote_history_with_lane(caller, retained, epoch, check_pair, None)
+        self.read_remote_history_with_lane(caller, retained, epoch, check_pair, None, None, false)
     }
 
     #[cfg(all(windows, feature = "remote-observer"))]
@@ -1150,6 +1164,8 @@ impl ProjectionService {
         epoch: crate::cli::types::WireU64,
         check_pair: impl Fn() -> Result<(), SafeError>,
         background_cancelled: Option<&dyn Fn() -> bool>,
+        lock_cancelled: Option<&dyn Fn() -> bool>,
+        full_phone: bool,
     ) -> Result<Vec<super::catalogue_history_source::ScopedHistoryRow>, SafeError> {
         let caller_owner = owner(caller);
         let background = background_cancelled.map(super::registry::BackgroundHistory::new);
@@ -1168,7 +1184,10 @@ impl ProjectionService {
                 projects.insert(id.clone(),ClaudeArchiveProject {root:root.key().to_owned(), aliases});
             }
             let (data,lock)=crate::store::data_and_lock_paths().map_err(|_|error("REMOTE_CATALOGUE_SOURCE_UNAVAILABLE"))?;
-            let stored=crate::store::read_projects_state_locked(&data,&lock).map_err(|_|error("REMOTE_CATALOGUE_SOURCE_UNAVAILABLE"))?;
+            let stored = match lock_cancelled {
+                Some(cancelled) => crate::store::read_projects_state_locked_while(&data, &lock, cancelled),
+                None => crate::store::read_projects_state_locked(&data, &lock),
+            }.map_err(|_| error("REMOTE_CATALOGUE_SOURCE_UNAVAILABLE"))?;
             ClaudeArchiveSnapshot::new(projects,stored.archived_sessions).map(Some)
         };
         check_pair()?;
@@ -1190,6 +1209,7 @@ impl ProjectionService {
                 None => self.registry.read(&caller_owner, request),
             },
             before.as_ref(),
+            full_phone,
         )?;
         check_pair()?;
         if before.is_some() && snapshot()? != before {
@@ -1224,18 +1244,10 @@ fn workbench_messages(
         if session_key != verified_key || native_session_id != native_id {
             return Err(error("REMOTE_HISTORY_SOURCE_CHANGED"));
         }
-        let assistant = match role.as_str() {
-            "user" => false,
-            "assistant" => true,
-            _ => continue,
-        };
-        if !assistant
-            && ["<local-command-caveat>", "<local-command-stdout>"]
-                .iter()
-                .any(|prefix| text.trim_start().starts_with(prefix))
-        {
+        if !super::registry::workbench_message_visible(&role, &text) {
             continue;
         }
+        let assistant = role == "assistant";
         let mut end = text.len().min(4096);
         while !text.is_char_boundary(end) {
             end -= 1;

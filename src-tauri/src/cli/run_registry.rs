@@ -1279,9 +1279,12 @@ impl<R> RunRegistry<R> {
             LaunchPhase::Starting | LaunchPhase::Running | LaunchPhase::Indeterminate => {
                 record.transition(LaunchPhase::Exited, None);
             }
-            LaunchPhase::Exited => {}
+            LaunchPhase::Exited => return Ok(()),
             _ => return Err(error("RUN_STATE_CONFLICT")),
         }
+        drop(state);
+        #[cfg(all(windows, feature = "remote-observer"))]
+        crate::remote_catalogue_snapshot::production_fence().request_refresh();
         Ok(())
     }
 
