@@ -468,7 +468,7 @@ impl RetainedHistory {
                 let title = if matches!(title_source, Some(TitleSource::Custom))
                     && title_unknown != Some(true)
                 {
-                    title
+                    cc_desk_remote_security::session_catalogue::fit_explicit_title(title)
                 } else {
                     match self.0.cli {
                         CliKind::Codex => "Codex session",

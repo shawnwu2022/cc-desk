@@ -204,6 +204,23 @@ pub(crate) fn valid_display_row(mode: ListMode, row: &DisplayRow) -> bool {
         && (mode != ListMode::Archived || row.lifecycle != DisplayLifecycle::Open)
 }
 
+/// Fit an already approved manual title to the display budget. Never use
+/// this to make a prompt or an AI-generated summary eligible for sharing.
+pub fn fit_explicit_title(mut title: String) -> String {
+    const ELLIPSIS: &str = "…";
+    if title.len() > MAX_TITLE_BYTES && !title.chars().any(char::is_control) {
+        let mut end = MAX_TITLE_BYTES - ELLIPSIS.len();
+        while !title.is_char_boundary(end) {
+            end -= 1;
+        }
+        title.truncate(end);
+        if !title.trim().is_empty() {
+            title.push_str(ELLIPSIS);
+        }
+    }
+    title
+}
+
 fn title_safe(title: &str) -> bool {
     title.len() <= MAX_TITLE_BYTES
         && !title.trim().is_empty()
@@ -289,6 +306,18 @@ mod tests {
                 "recent closed"
             ]
         );
+    }
+
+    #[test]
+    fn explicit_title_stays_visible_when_a_multibyte_character_crosses_the_wire_limit() {
+        let short = "项目例会".to_owned();
+        assert_eq!(fit_explicit_title(short.clone()), short);
+        let boundary = "x".repeat(MAX_TITLE_BYTES);
+        assert_eq!(fit_explicit_title(boundary.clone()), boundary);
+        let long = "汉".repeat(86);
+        let bounded = fit_explicit_title(long);
+        assert!(title_safe(&bounded));
+        assert_eq!(bounded, format!("{}…", "汉".repeat(84)));
     }
 
     #[test]
