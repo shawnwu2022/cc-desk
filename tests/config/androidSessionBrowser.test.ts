@@ -99,7 +99,7 @@ it('AndroidSessionBrowser_HistoryStateLossReplacesLoadingWithoutPaintingStalePag
   expect(unavailable).toContain('刷新会话列表后重试')
   expect(unavailable).toContain('return;')
   expect(history.indexOf('刷新会话列表后重试')).toBeLessThan(history.indexOf('page.messages'))
-  expect(history).toContain('next.setOnClickListener(v -> requestTranscriptPage(dialog, scroll, entries, notice, desktop, row, offset));')
+  expect(history).toMatch(/next\.setOnClickListener\(v -> requestTranscriptPage\(dialog, scroll, entries, notice,\s+refresh, desktop, row, offset, displayedOffset\)\);/)
 })
 
 it('AndroidProjects_CurrentSourceDoesNotClearOrReloadItsList', () => {
@@ -114,7 +114,7 @@ it('AndroidSessionBrowser_TranscriptFailureCanRefreshTheSameCatalogueAndReselect
   const main = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
   const history = main.slice(main.indexOf('private void requestTranscriptPage('), main.indexOf('private boolean renderDesktop('))
   expect(history).toContain('boolean archived = backend.archiveCatalogue(desktop);')
-  expect(history).toMatch(/if \(page == null\) \{[\s\S]*?previous\.setEnabled\(true\);\s+previous\.setText\("刷新列表"\);\s+previous\.setOnClickListener\(v -> refreshTranscriptCatalogue\(dialog, desktop, archived\)\);/)
+  expect(history).toMatch(/if \(page == null\) \{[\s\S]*?refresh\.setOnClickListener\(v -> refreshTranscriptCatalogue\(dialog, desktop, archived\)\);\s+refresh\.setVisibility\(android\.view\.View\.VISIBLE\);/)
   expect(history).toMatch(/if \(transcriptDialog != dialog \|\| !projectionForeground \|\| !showingSessions\s+\|\| !canUseDesktop\(desktop\)\) return;\s+closeTranscript\(\);\s+if \(archived\) loadArchived\(desktop\);\s+else refreshDesktop\(desktop\);/)
   expect(history).toContain('previous.setText("上一页");')
 })
@@ -212,4 +212,16 @@ it('AndroidSessionBrowser_RejectedSelectedActionRereadsOnlyItsVisibleOrdinaryCat
   expect(rejected).not.toContain('nativeSubmitManagement')
   const cleanup = backend.slice(backend.indexOf('private void stopObserver(Connection c, State terminal)'), backend.indexOf('private void changed()'))
   expect(cleanup).toContain('c.catalogueActionNotDispatched = null;')
+})
+
+it('keeps the previous successful page navigable after a later transcript page fails', () => {
+  const main = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
+  const history = main.slice(main.indexOf('private void requestTranscriptPage('), main.indexOf('private void refreshTranscriptCatalogue('))
+  expect(history).toContain('int offset, int displayedOffset')
+  const failed = history.slice(history.indexOf('if (page == null)'), history.indexOf('scroll.scrollTo(0, 0)'))
+  expect(failed).toContain('row, offset, displayedOffset')
+  expect(failed).toContain('previous.setEnabled(displayedOffset > 0)')
+  expect(failed).toContain('displayedOffset - NativeDesktopBackend.HISTORY_PAGE_SIZE, displayedOffset')
+  expect(failed).toContain('refresh.setVisibility(android.view.View.VISIBLE)')
+  expect(failed).not.toContain('previous.setText("刷新列表")')
 })
