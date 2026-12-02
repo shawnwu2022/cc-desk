@@ -51,3 +51,17 @@ it('retries background admission contention only, without reviving failed snapsh
   expect(route).toMatch(/if status == "background_busy"\s*\{\s*CATALOGUE_BACKGROUND_BUSY_RETRY\s*\}\s*else\s*\{\s*CATALOGUE_SCAN_INTERVAL/)
   expect(route).toContain('result.ok().flatten().unwrap_or(CATALOGUE_SCAN_INTERVAL)')
 })
+
+// Same project bytes can be served to an authorized reader without re-encoding.
+it('prepares the bounded project frame with the desktop catalogue, not during overview reads', () => {
+  const owner = readFileSync('src-tauri/src/remote_native_observer_catalogue_owner.rs', 'utf8')
+  const wire = readFileSync('remote/crates/security/src/workbench_channel.rs', 'utf8')
+  const request = owner.slice(owner.indexOf('    async fn serve_workbench<S>'), owner.indexOf('    async fn serve_projects<S>'))
+  const reconcile = owner.slice(owner.indexOf('    async fn reconcile_catalogue('), owner.indexOf('    fn next_inventory_epoch('))
+  const serve = wire.slice(wire.indexOf('pub async fn serve'), wire.indexOf('pub async fn fetch_verified'))
+  expect(reconcile).toMatch(/build_owner_workspace_display[\s\S]*PreparedProjects::encode/)
+  expect(request).toContain('prepared.projects.clone()?')
+  expect(request).not.toContain('PreparedProjects::encode')
+  expect(serve).not.toContain('encode_project_snapshot')
+  expect(serve).toMatch(/require_current\(end, &mut cancel, current\(pair\)\)\.await\?;\s*bounded\(end, &mut cancel, send\(&mut channel\._io, projects\.as_bytes\(\)\)\)/)
+})

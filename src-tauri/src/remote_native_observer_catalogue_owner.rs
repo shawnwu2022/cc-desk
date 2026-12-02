@@ -135,7 +135,7 @@ struct TerminalReservation {
 
 #[derive(PartialEq, Eq)]
 struct PreparedCatalogue {
-    projects: Option<Vec<security::workspace_display::WorkspaceProjectRow>>,
+    projects: Result<security::workbench_channel::PreparedProjects, ReadError>,
     sessions: Vec<security::session_catalogue::RetainedCatalogueRow>,
     archived: Vec<security::session_catalogue::RetainedCatalogueRow>,
 }
@@ -1980,7 +1980,7 @@ impl CatalogueOwner {
                         return Err(ReadError::Denied);
                     };
                     let (stamp, prepared) = snapshot.read_versioned().ok_or(ReadError::Preparing)?;
-                    let projects = prepared.projects.as_ref().ok_or(ReadError::Denied)?.clone();
+                    let projects = prepared.projects.clone()?;
                     if !snapshot.is_current(stamp) {
                         return Err(ReadError::Preparing);
                     }
@@ -2413,7 +2413,10 @@ impl CatalogueOwner {
                     };
                     let sessions = read_mode(ListMode::Sessions)?;
                     let archived = read_mode(ListMode::Archived)?;
-                    let projects = runtime.build_owner_workspace_display(caller, portfolio, &current).ok();
+                    let projects = runtime
+                        .build_owner_workspace_display(caller, portfolio, &current)
+                        .map_err(|_| ReadError::Denied)
+                        .and_then(|rows| security::workbench_channel::PreparedProjects::encode(&rows));
                     Ok(PreparedCatalogue { projects, sessions, archived })
                 });
                 let status = match rows {
