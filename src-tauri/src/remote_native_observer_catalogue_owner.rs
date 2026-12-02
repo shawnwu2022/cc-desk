@@ -130,13 +130,26 @@ struct TerminalReservation {
     dialogue_locator: Option<security::session_catalogue::LiveCatalogueLocator>,
 }
 
+struct PreparedCatalogue {
+    projects: Option<Vec<security::workspace_display::WorkspaceProjectRow>>,
+    sessions: Vec<security::session_catalogue::RetainedCatalogueRow>,
+    archived: Vec<security::session_catalogue::RetainedCatalogueRow>,
+}
+
+impl PreparedCatalogue {
+    fn rows(&self, mode: ListMode) -> &[security::session_catalogue::RetainedCatalogueRow] {
+        match mode {
+            ListMode::Sessions => &self.sessions,
+            ListMode::Archived => &self.archived,
+        }
+    }
+}
+
 enum RouteSource {
     Read(Arc<RetainedHistory>),
     ReadAll(
         Arc<ManagementPortfolio>,
-        crate::remote_catalogue_snapshot::Snapshot<
-            security::session_catalogue::RetainedCatalogueRow,
-        >,
+        crate::remote_catalogue_snapshot::Snapshot<PreparedCatalogue>,
     ),
     Manage(Arc<ManagementPortfolio>),
     Projects(Arc<ManagementPortfolio>),
@@ -1906,7 +1919,7 @@ impl CatalogueOwner {
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
     {
         let _one = self.reading.try_lock().map_err(|_| ReadError::Denied)?;
-        let RouteSource::ReadAll(portfolio, _) = &self.retained else {
+        let RouteSource::ReadAll(_, _) = &self.retained else {
             return Err(ReadError::Denied);
         };
         let pair = security::workspace_read_channel::WorkspacePair {
@@ -1919,10 +1932,10 @@ impl CatalogueOwner {
         );
         let audit = self.clone();
         let project_reader = self.clone();
-        let project_portfolio = portfolio.clone();
         let session_reader = self.clone();
         let served_snapshot = Arc::new(std::sync::OnceLock::new());
         let verify_snapshot = served_snapshot.clone();
+        let project_snapshot = served_snapshot.clone();
         security::workbench_channel::serve(
             stream,
             identity,
@@ -1958,110 +1971,58 @@ impl CatalogueOwner {
             },
             move || async move {
                 tokio::task::spawn_blocking(move || {
-                    project_reader
-                        .owner
-                        .runtime
-                        .build_owner_workspace_display(
-                            &project_reader.owner.caller,
-                            &project_portfolio,
-                            || project_reader.check_current(),
-                        )
-                        .map_err(|_| ReadError::Denied)
+                    project_reader.check_current().map_err(|_| ReadError::Denied)?;
+                    let RouteSource::ReadAll(_, snapshot) = &project_reader.retained else {
+                        return Err(ReadError::Denied);
+                    };
+                    let (stamp, prepared) = snapshot.read_versioned().ok_or(ReadError::Preparing)?;
+                    let projects = prepared.projects.as_ref().ok_or(ReadError::Denied)?.clone();
+                    if !snapshot.is_current(stamp) {
+                        return Err(ReadError::Preparing);
+                    }
+                    project_snapshot.set(stamp).map_err(|_| ReadError::Denied)?;
+                    Ok(projects)
                 })
                 .await
                 .map_err(|_| ReadError::Denied)?
             },
             move |mode| async move {
-                if mode == ListMode::Sessions {
-                    return tokio::task::spawn_blocking(move || {
-                        session_reader
-                            .check_current()
-                            .map_err(|_| ReadError::Denied)?;
-                        let RouteSource::ReadAll(_, snapshot) = &session_reader.retained else {
-                            return Err(ReadError::Denied);
-                        };
-                        let (stamp, rows) =
-                            snapshot.read_versioned().ok_or(ReadError::Preparing)?;
-                        session_reader.references.prune();
-                        session_reader.history_references.prune();
-                        let listed = rows
-                            .iter()
-                            .map(|row| {
-                                let mut view = security::workbench_channel::WorkbenchSession::from(
-                                    row.display.clone(),
-                                );
-                                view.provider = row.provider;
-                                view.project_label = row.project_label.clone();
-                                view.activity_ms = row.activity_ms;
+                tokio::task::spawn_blocking(move || {
+                    session_reader.check_current().map_err(|_| ReadError::Denied)?;
+                    let RouteSource::ReadAll(_, snapshot) = &session_reader.retained else {
+                        return Err(ReadError::Denied);
+                    };
+                    let (stamp, prepared) = snapshot.read_versioned().ok_or(ReadError::Preparing)?;
+                    if served_snapshot.get() != Some(&stamp) {
+                        return Err(ReadError::Preparing);
+                    }
+                    session_reader.references.prune();
+                    session_reader.history_references.prune();
+                    let listed = prepared.rows(mode)
+                        .iter()
+                        .map(|row| {
+                            let mut view = security::workbench_channel::WorkbenchSession::from(row.display.clone());
+                            view.provider = row.provider;
+                            view.project_label = row.project_label.clone();
+                            view.activity_ms = row.activity_ms;
+                            if mode == ListMode::Sessions {
                                 let actionable = row.live_locator.or_else(|| {
-                                    (row.display.lifecycle
-                                        == security::session_catalogue::DisplayLifecycle::Closed)
+                                    (row.display.lifecycle == security::session_catalogue::DisplayLifecycle::Closed)
                                         .then_some(row.history_locator)
                                 });
                                 view.reference = actionable.and_then(|locator| {
                                     session_reader.references.register(locator)
                                 });
-                                view.history_reference = session_reader
-                                    .history_references
-                                    .register(row.history_locator);
-                                view
-                            })
-                            .collect();
-                        session_reader
-                            .check_current()
-                            .map_err(|_| ReadError::Denied)?;
-                        if !snapshot.is_current(stamp) {
-                            return Err(ReadError::Preparing);
-                        }
-                        served_snapshot.set(stamp).map_err(|_| ReadError::Denied)?;
-                        Ok(listed)
-                    })
-                    .await
-                    .map_err(|_| ReadError::Denied)?;
-                }
-                let permit = CATALOGUE_SCAN_SLOT
-                    .try_acquire()
-                    .map_err(|_| ReadError::Preparing)?;
-                tokio::task::spawn_blocking(move || {
-                    let _permit = permit;
-                    let RouteSource::ReadAll(portfolio, _) = &session_reader.retained else {
-                        return Err(ReadError::Denied);
-                    };
-                    let current = || {
-                        if cancel.is_cancelled() {
-                            return Err(locked());
-                        }
-                        session_reader.check_current()
-                    };
-                    let rows = session_reader
-                        .owner
-                        .runtime
-                        .build_owner_catalogue_for(
-                            &session_reader.owner.caller,
-                            portfolio,
-                            session_reader
-                                .next_inventory_epoch()
-                                .map_err(|_| ReadError::Denied)?,
-                            mode,
-                            current,
-                            &|| cancel.is_cancelled(),
-                        )
-                        .map_err(|_| ReadError::Denied)?;
-                    session_reader.history_references.prune();
-                    Ok(rows
-                        .into_iter()
-                        .map(|row| {
-                            let mut view =
-                                security::workbench_channel::WorkbenchSession::from(row.display);
-                            view.provider = row.provider;
-                            view.project_label = row.project_label;
-                            view.activity_ms = row.activity_ms;
-                            view.history_reference = session_reader
-                                .history_references
-                                .register(row.history_locator);
+                            }
+                            view.history_reference = session_reader.history_references.register(row.history_locator);
                             view
                         })
-                        .collect())
+                        .collect();
+                    session_reader.check_current().map_err(|_| ReadError::Denied)?;
+                    if !snapshot.is_current(stamp) {
+                        return Err(ReadError::Preparing);
+                    }
+                    Ok(listed)
                 })
                 .await
                 .map_err(|_| ReadError::Denied)?
@@ -2433,13 +2394,23 @@ impl CatalogueOwner {
                     owner.check_current()
                 };
                 let rows = owner.next_inventory_epoch().and_then(|epoch| {
-                    owner.owner.runtime.build_owner_ordinary_catalogue(
-                        &owner.owner.caller,
+                    let runtime = &owner.owner.runtime;
+                    let caller = &owner.owner.caller;
+                    let batch = runtime.prepare_owner_catalogues(
+                        caller,
                         portfolio,
                         epoch,
-                        current,
+                        &current,
                         &cancelled,
-                    )
+                    )?;
+                    let read_mode = |mode| {
+                        batch.finish_retained_for(mode)
+                            .map_err(|_| crate::cli::profiles::error("REMOTE_CATALOGUE_READ_BUDGET"))
+                    };
+                    let sessions = read_mode(ListMode::Sessions)?;
+                    let archived = read_mode(ListMode::Archived)?;
+                    let projects = runtime.build_owner_workspace_display(caller, portfolio, &current).ok();
+                    Ok(PreparedCatalogue { projects, sessions, archived })
                 });
                 let status = match rows {
                     Ok(rows) if current().is_ok() => {
@@ -2544,7 +2515,7 @@ impl CatalogueOwner {
                     let Some((stamp, rows)) = snapshot.read_versioned() else {
                         return Err(ReadError::Preparing);
                     };
-                    let rows = rows.iter().map(|row| row.display.clone()).collect();
+                    let rows = rows.rows(mode).iter().map(|row| row.display.clone()).collect();
                     self.check_current().map_err(|_| ReadError::Denied)?;
                     if !snapshot.is_current(stamp) {
                         return Err(ReadError::Preparing);

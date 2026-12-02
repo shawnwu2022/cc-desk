@@ -109,7 +109,7 @@ impl OrdinaryPortfolio {
     }
 
     pub fn finish_retained_for(
-        self,
+        &self,
         mode: ListMode,
     ) -> Result<Vec<RetainedCatalogueRow>, CatalogueError> {
         if self.overflowed {
@@ -204,8 +204,8 @@ pub(crate) fn valid_display_row(mode: ListMode, row: &DisplayRow) -> bool {
         && (mode != ListMode::Archived || row.lifecycle != DisplayLifecycle::Open)
 }
 
-/// Fit an already approved manual title to the display budget. Never use
-/// this to make a prompt or an AI-generated summary eligible for sharing.
+/// Fit a title already selected for this audience to the display budget. Never use
+/// this to decide what information is eligible for sharing.
 pub fn fit_explicit_title(mut title: String) -> String {
     const ELLIPSIS: &str = "…";
     if title.len() > MAX_TITLE_BYTES && !title.chars().any(char::is_control) {

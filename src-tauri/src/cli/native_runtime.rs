@@ -769,36 +769,14 @@ impl NativeRuntime {
     }
 
     #[cfg(all(windows, feature = "remote-observer"))]
-    pub(crate) fn build_owner_ordinary_catalogue(
+    pub(crate) fn prepare_owner_catalogues(
         &self,
         caller: &CallerIdentity,
         portfolio: &ManagementPortfolio,
         epoch: super::types::WireU64,
         current: impl Fn() -> Result<(), SafeError>,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<Vec<cc_desk_remote_security::session_catalogue::RetainedCatalogueRow>, SafeError>
-    {
-        self.build_owner_catalogue_for(
-            caller,
-            portfolio,
-            epoch,
-            cc_desk_remote_security::session_catalogue::ListMode::Sessions,
-            current,
-            cancelled,
-        )
-    }
-
-    #[cfg(all(windows, feature = "remote-observer"))]
-    pub(crate) fn build_owner_catalogue_for(
-        &self,
-        caller: &CallerIdentity,
-        portfolio: &ManagementPortfolio,
-        epoch: super::types::WireU64,
-        mode: cc_desk_remote_security::session_catalogue::ListMode,
-        current: impl Fn() -> Result<(), SafeError>,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<Vec<cc_desk_remote_security::session_catalogue::RetainedCatalogueRow>, SafeError>
-    {
+    ) -> Result<cc_desk_remote_security::session_catalogue::OrdinaryPortfolio, SafeError> {
         let check = || {
             current()?;
             self.check_owner_management_portfolio(caller, portfolio)
@@ -812,11 +790,8 @@ impl NativeRuntime {
                 .push(retained.key(), rows)
                 .map_err(|_| error("REMOTE_CATALOGUE_READ_BUDGET"))?;
         }
-        let result = snapshot
-            .finish_retained_for(mode)
-            .map_err(|_| error("REMOTE_CATALOGUE_READ_BUDGET"))?;
         check()?;
-        Ok(result)
+        Ok(snapshot)
     }
 
     #[cfg(all(windows, feature = "remote-observer"))]

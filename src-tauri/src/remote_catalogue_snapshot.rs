@@ -64,7 +64,7 @@ pub(crate) struct Stamp(u64, Instant);
 struct Published<T> {
     generation: u64,
     observed: Instant,
-    rows: Arc<[T]>,
+    rows: Arc<T>,
 }
 
 impl<T> Snapshot<T> {
@@ -83,7 +83,7 @@ impl<T> Snapshot<T> {
         self.fence.refresh.subscribe()
     }
 
-    pub(crate) fn read_versioned(&self) -> Option<(Stamp, Arc<[T]>)> {
+    pub(crate) fn read_versioned(&self) -> Option<(Stamp, Arc<T>)> {
         let generation = self.generation()?;
         let state = self.published.lock().ok()?;
         let published = state.as_ref()?;
@@ -108,7 +108,7 @@ impl<T> Snapshot<T> {
     }
 
     #[cfg(test)]
-    fn read(&self) -> Option<Arc<[T]>> {
+    fn read(&self) -> Option<Arc<T>> {
         self.read_versioned().map(|(_, rows)| rows)
     }
 
@@ -116,9 +116,9 @@ impl<T> Snapshot<T> {
         &self,
         generation: u64,
         observed: Instant,
-        rows: Vec<T>,
+        rows: T,
     ) -> bool {
-        let rows = Arc::from(rows);
+        let rows = Arc::new(rows);
         // Acquire the fence first. A mutation starting after this publication
         // immediately makes its revision unreadable for every grant.
         let Ok(fence) = self.fence.state.lock() else {
@@ -149,7 +149,7 @@ impl<T> Snapshot<T> {
     }
 
     #[cfg(test)]
-    fn publish(&self, generation: u64, rows: Vec<T>) -> bool {
+    fn publish(&self, generation: u64, rows: T) -> bool {
         self.publish_observed(generation, Instant::now(), rows)
     }
 }
@@ -161,7 +161,7 @@ mod tests {
 
     #[test]
     fn cold_cache_does_not_publish_a_false_empty_inventory() {
-        let cache = Snapshot::<u32>::new(Arc::new(Fence::default()));
+        let cache = Snapshot::<Vec<u32>>::new(Arc::new(Fence::default()));
         let scan = cache.generation().unwrap();
         assert!(cache.read_versioned().is_none());
         assert!(cache.publish(scan, Vec::new()));
@@ -171,7 +171,7 @@ mod tests {
     #[test]
     fn recompute_wakes_after_last_mutation_and_launch_refresh_does_not_revoke_snapshot() {
         let fence = Arc::new(Fence::default());
-        let cache = Snapshot::<u32>::new(fence.clone());
+        let cache = Snapshot::<Vec<u32>>::new(fence.clone());
         let mut refresh = cache.subscribe_refresh();
         assert!(cache.publish(cache.generation().unwrap(), vec![1]));
         fence.request_refresh();
@@ -193,7 +193,7 @@ mod tests {
 
     #[test]
     fn old_in_flight_reply_fails_after_reconciliation() {
-        let cache = Snapshot::<u32>::new(Arc::new(Fence::default()));
+        let cache = Snapshot::<Vec<u32>>::new(Arc::new(Fence::default()));
         let generation = cache.generation().unwrap();
         let first = Instant::now() - Duration::from_secs(1);
         assert!(cache.publish_observed(generation, first, vec![1]));
@@ -205,7 +205,7 @@ mod tests {
 
     #[test]
     fn over_age_scan_does_not_become_a_new_snapshot() {
-        let cache = Snapshot::<u32>::new(Arc::new(Fence::default()));
+        let cache = Snapshot::<Vec<u32>>::new(Arc::new(Fence::default()));
         let scan = cache.generation().unwrap();
         assert!(!cache.publish_observed(scan, Instant::now() - MAX_AGE, vec![1]));
         assert!(cache.read().is_none());
@@ -213,7 +213,7 @@ mod tests {
 
     #[test]
     fn reads_previous_snapshot_without_waiting_for_blocked_desktop_scan() {
-        let cache = Arc::new(Snapshot::<u32>::new(Arc::new(Fence::default())));
+        let cache = Arc::new(Snapshot::<Vec<u32>>::new(Arc::new(Fence::default())));
         assert!(cache.read().is_none());
         assert!(cache.publish(cache.generation().unwrap(), vec![1]));
         let (ready, scanning) = std::sync::mpsc::channel();
@@ -234,7 +234,7 @@ mod tests {
 
     #[test]
     fn in_flight_scan_cannot_restore_invalidated_rows() {
-        let cache = Snapshot::<u32>::new(Arc::new(Fence::default()));
+        let cache = Snapshot::<Vec<u32>>::new(Arc::new(Fence::default()));
         let before = cache.generation().unwrap();
         assert!(cache.publish(before, vec![1, 2]));
         let mutation = cache.fence.begin_mutation();

@@ -12,3 +12,15 @@ it('distinguishes an unavailable source from a changing source in fixed desktop 
   expect(source).toMatch(/_\s*=>\s*"source_failed"/)
   expect(source).toMatch(/"desktop_cache outcome=\{\} elapsed_ms=\{\}",\s*status,\s*observed\.elapsed\(\)\.as_millis\(\)/)
 })
+
+it('serves one prepared workbench revision without reading source data in the request', () => {
+  const owner = readFileSync('src-tauri/src/remote_native_observer_catalogue_owner.rs', 'utf8')
+  const request = owner.slice(owner.indexOf('    async fn serve_workbench<S>'), owner.indexOf('    async fn serve_projects<S>'))
+  const reconcile = owner.slice(owner.indexOf('    async fn reconcile_catalogue('), owner.indexOf('    fn next_inventory_epoch('))
+  expect(request).not.toMatch(/CATALOGUE_SCAN_SLOT|prepare_owner_catalogues|build_owner_workspace_display/)
+  expect(request).toContain('project_snapshot.set(stamp)')
+  expect(request).toContain('served_snapshot.get() != Some(&stamp)')
+  expect(request).toContain('prepared.rows(mode)')
+  expect(reconcile.match(/prepare_owner_catalogues\(/g)).toHaveLength(1)
+  expect(reconcile).toMatch(/read_mode\(ListMode::Sessions\)[\s\S]*read_mode\(ListMode::Archived\)[\s\S]*build_owner_workspace_display/)
+})
