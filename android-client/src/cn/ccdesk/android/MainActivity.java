@@ -489,8 +489,12 @@ public final class MainActivity extends Activity {
         render();
         backend.recheckSavedDesktop(desktop, identities, () -> {
             recheckingSavedDesktop = null;
-            if (active && !showingSessions && !showingProjects && !showingSettings)
+            if (active && !showingSessions && !showingProjects && !showingSettings) {
                 render();
+                if (projectionForeground && !canUseDesktop(desktop))
+                    android.widget.Toast.makeText(this, "本次未能验证原配对。原配对记录未更改。",
+                        android.widget.Toast.LENGTH_LONG).show();
+            }
         });
     }
 

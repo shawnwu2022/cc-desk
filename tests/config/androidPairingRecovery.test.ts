@@ -52,3 +52,8 @@ it('restores locally verified membership for the previously selected device firs
   expect(create).toMatch(/selected = UUID\.fromString\(last\);[\s\S]*backend\.restore\(ordinaryReadOrder\(\), identities,/)
   expect(backend).toMatch(/for \(Desktop desktop : candidates\) \{\s*if \(closed\.get\(\)\) return;\s*verifySavedDesktop\(desktop, keys\);/)
 })
+
+it('reports an unsuccessful manual recheck only while the device screen is visible', () => {
+  const retry = activity.slice(activity.indexOf('private void retrySavedDesktop'), activity.indexOf('private void showDeviceSettings'))
+  expect(retry).toMatch(/recheckingSavedDesktop = null;\s*if \(active && !showingSessions && !showingProjects && !showingSettings\) \{\s*render\(\);\s*if \(projectionForeground && !canUseDesktop\(desktop\)\)\s*android\.widget\.Toast\.makeText/)
+})
