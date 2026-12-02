@@ -86,3 +86,12 @@ it('carries the foreground epoch into a native ordinary read with no archive, ma
   expect(backend).toMatch(/void loadOrdinaryAutomatically\([^}]*loadShares\(desktop, keys, false, false, null, null, null, epoch, null, true\);/)
   expect(backend).toMatch(/if \(!foreground\.getAsBoolean\(\) \|\| paired\.get\(desktop\.localId\) != c \|\| !verified\(desktop\)\s*\|\| c\.archiveCatalogue \|\| c\.readingProjects\) return;/)
 })
+
+it('limits automatic catalogue reads to the selected desktop and starts newly visible reads on selection', () => {
+  const gate = activity.slice(activity.indexOf('private boolean canAutomaticallyReadCatalogue('),
+    activity.indexOf('private List<DesktopBackend.Desktop> ordinaryReadOrder()'))
+  expect(gate).toContain('if (selected != null && !selected.equals(desktop.localId)) return false;')
+  const select = activity.slice(activity.indexOf('private void select(UUID localId)'),
+    activity.indexOf('private String displayName('))
+  expect(select).toMatch(/selected = localId;[\s\S]*?loadInitialOrdinarySessions\(\);\s*schedulePreparingCatalogueRetry\(\);/)
+})

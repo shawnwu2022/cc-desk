@@ -934,6 +934,8 @@ public final class MainActivity extends Activity {
         showingSessions = true;
         if (localId == null) getPreferences(MODE_PRIVATE).edit().remove("selected").apply();
         else getPreferences(MODE_PRIVATE).edit().putString("selected", localId.toString()).apply();
+        loadInitialOrdinarySessions();
+        schedulePreparingCatalogueRetry();
         render();
     }
 
@@ -954,6 +956,7 @@ public final class MainActivity extends Activity {
     }
 
     private boolean canAutomaticallyReadCatalogue(DesktopBackend.Desktop desktop) {
+        if (selected != null && !selected.equals(desktop.localId)) return false;
         UUID projectTarget = showingProjects && projectDesktop != null
             && backend.readingProjects(projectDesktop) ? projectDesktop.localId : null;
         return !backend.archiveCatalogueRequested(desktop)
