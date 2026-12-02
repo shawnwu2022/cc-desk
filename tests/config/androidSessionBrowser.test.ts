@@ -259,3 +259,17 @@ it('checks local history completion quickly at first, then returns to standard p
   expect(route.match(/nativeLoadHistory\(/g)).toHaveLength(1)
   expect(route).toMatch(/!c\.readingHistory \|\| c\.share != owner \|\| !verified\(c\.desktop\)/)
 })
+
+it('keeps only the history dialog shell when the desktop disconnects transiently', () => {
+  const ui = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
+  const render = ui.slice(ui.indexOf('private void renderWithPaletteSource'), ui.indexOf('private void renderWithPaletteSource') + 1000)
+  expect(render).toMatch(/state == DesktopBackend\.State\.DISCONNECTED \|\| state == DesktopBackend\.State\.UNAVAILABLE/)
+  expect(render).toContain('suspendTranscript.run()')
+  expect(ui).toContain('dialog.setTitle("会话历史")')
+  expect(render).toContain('else if (state != DesktopBackend.State.CATALOGUE_READY) closeTranscript();')
+  const offline = ui.slice(ui.indexOf('suspendTranscript = () -> {'), ui.indexOf('dialog.setOnDismissListener', ui.indexOf('suspendTranscript = () -> {')))
+  expect(offline).toContain('entries.removeAllViews()')
+  expect(offline.match(/setEnabled\(false\)/g)).toHaveLength(2)
+  expect(offline).toContain('refreshTranscriptCatalogue(dialog, desktop, archived)')
+  expect(offline).not.toContain('backend.readHistory')
+})

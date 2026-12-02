@@ -49,6 +49,7 @@ public final class MainActivity extends Activity {
     private long projectForegroundEpoch;
     private AlertDialog transcriptDialog;
     private DesktopBackend.Desktop transcriptDesktop;
+    private Runnable suspendTranscript;
     private final java.util.Set<UUID> initialSessionLoads = new java.util.HashSet<>();
     private final Handler sessionRetryHandler = new Handler(Looper.getMainLooper());
     private final Runnable retryOrdinarySessions = this::retryOrdinarySessionsWhileForeground;
@@ -181,9 +182,16 @@ public final class MainActivity extends Activity {
     private void render() { renderWithPaletteSource(null); }
 
     private void renderWithPaletteSource(SessionBrowser paletteSource) {
-        if (transcriptDesktop != null && (!showingSessions || !projectionForeground ||
-            !canUseDesktop(transcriptDesktop) || backend.state(transcriptDesktop) != DesktopBackend.State.CATALOGUE_READY))
-            closeTranscript();
+        if (transcriptDesktop != null) {
+            if (!showingSessions || !projectionForeground || !canUseDesktop(transcriptDesktop)) {
+                closeTranscript();
+            } else {
+                DesktopBackend.State state = backend.state(transcriptDesktop);
+                if (state == DesktopBackend.State.DISCONNECTED || state == DesktopBackend.State.UNAVAILABLE) {
+                    if (suspendTranscript != null) suspendTranscript.run();
+                } else if (state != DesktopBackend.State.CATALOGUE_READY) closeTranscript();
+            }
+        }
         if (showingSessions && lastHomeSessions && sessionBrowser != null && home.root.isAttachedToWindow()
             && java.util.Objects.equals(lastHomeSelection, selected)) {
             sessionBrowser.refresh();
@@ -1227,11 +1235,25 @@ public final class MainActivity extends Activity {
             .setPositiveButton("下一页", null).create();
         transcriptDialog = dialog;
         transcriptDesktop = desktop;
+        boolean archived = backend.archiveCatalogue(desktop);
+        suspendTranscript = () -> {
+            suspendTranscript = null;
+            backend.cancelHistory(desktop);
+            entries.removeAllViews();
+            dialog.setTitle("会话历史");
+            notice.setVisibility(android.view.View.VISIBLE);
+            notice.setText("与电脑的连接暂不可用。重新读取会话列表后，再打开这段会话。");
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(false);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+            refresh.setOnClickListener(v -> refreshTranscriptCatalogue(dialog, desktop, archived));
+            refresh.setVisibility(android.view.View.VISIBLE);
+        };
         dialog.setOnDismissListener(ignored -> {
             entries.removeAllViews();
             if (transcriptDialog == dialog) {
                 transcriptDialog = null;
                 transcriptDesktop = null;
+                suspendTranscript = null;
                 if (backend != null) backend.cancelHistory(desktop);
             }
         });
@@ -1247,6 +1269,7 @@ public final class MainActivity extends Activity {
         DesktopBackend.Desktop desktop = transcriptDesktop;
         transcriptDialog = null;
         transcriptDesktop = null;
+        suspendTranscript = null;
         if (backend != null && desktop != null) backend.cancelHistory(desktop);
         dialog.dismiss();
     }
@@ -1266,6 +1289,7 @@ public final class MainActivity extends Activity {
         notice.setText("正在读取这段会话…");
         backend.readHistory(desktop, identities, row, offset, page -> {
             if (transcriptDialog != dialog || !dialog.isShowing() || !projectionForeground) return;
+            if (suspendTranscript == null) return;
             if (!canUseDesktop(desktop) || backend.state(desktop) != DesktopBackend.State.CATALOGUE_READY) {
                 entries.removeAllViews();
                 notice.setText("暂无法读取。请关闭窗口，刷新会话列表后重试。");
