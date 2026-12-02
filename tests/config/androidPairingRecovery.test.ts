@@ -51,7 +51,10 @@ it('restores locally verified membership for the previously selected device firs
   const create = activity.slice(activity.indexOf('public void onCreate('), activity.indexOf('public void onConfigurationChanged('))
   expect(create).toMatch(/selected = UUID\.fromString\(last\);[\s\S]*restoreInitialDevices\(\);/)
   expect(create).toMatch(/rows = ordinaryReadOrder\(\);[\s\S]*backend\.restore\(rows, identities,/)
-  expect(backend).toMatch(/for \(Desktop desktop : candidates\) \{\s*if \(closed\.get\(\)\) return;\s*verifySavedDesktop\(desktop, keys\);/)
+  const restore = backend.slice(backend.indexOf('    void restore('), backend.indexOf('    void recheckSavedDesktop('))
+  expect(restore).toContain('restoreNextSavedDesktop(candidates.iterator(), keys, completed);')
+  expect(restore).toMatch(/if \(closed\.get\(\)\) return;\s*if \(candidates\.hasNext\(\)\) \{\s*verifySavedDesktop\(candidates\.next\(\), keys\);[\s\S]*?activity\.runOnUiThread\(\(\) -> \{\s*if \(!activity\.isDestroyed\(\)\) restoreNextSavedDesktop\(candidates, keys, completed\);/)
+  expect(restore).toMatch(/return;\s*\}\s*restoreInterrupted\(keys\);[\s\S]*?if \(!closed\.get\(\) && !activity\.isDestroyed\(\)\) completed\.run\(\);/)
 })
 
 it('reports an unsuccessful manual recheck only while the device screen is visible', () => {

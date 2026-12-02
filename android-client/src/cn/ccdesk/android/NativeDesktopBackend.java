@@ -134,11 +134,21 @@ final class NativeDesktopBackend implements DesktopBackend {
     }
 
     void restore(List<Desktop> candidates, IdentityProvider keys, Runnable completed) {
+        restoreNextSavedDesktop(candidates.iterator(), keys, completed);
+    }
+
+    private void restoreNextSavedDesktop(java.util.Iterator<Desktop> candidates, IdentityProvider keys,
+            Runnable completed) {
         if (closed.get()) return;
         executor.execute(() -> {
-            for (Desktop desktop : candidates) {
-                if (closed.get()) return;
-                verifySavedDesktop(desktop, keys);
+            if (closed.get()) return;
+            if (candidates.hasNext()) {
+                verifySavedDesktop(candidates.next(), keys);
+                // Let the UI enqueue work for the verified desktop before the next verification.
+                activity.runOnUiThread(() -> {
+                    if (!activity.isDestroyed()) restoreNextSavedDesktop(candidates, keys, completed);
+                });
+                return;
             }
             restoreInterrupted(keys);
             activity.runOnUiThread(() -> {
