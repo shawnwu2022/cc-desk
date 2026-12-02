@@ -65,3 +65,15 @@ it('prepares the bounded project frame with the desktop catalogue, not during ov
   expect(serve).not.toContain('encode_project_snapshot')
   expect(serve).toMatch(/require_current\(end, &mut cancel, current\(pair\)\)\.await\?;\s*bounded\(end, &mut cancel, send\(&mut channel\._io, projects\.as_bytes\(\)\)\)/)
 })
+
+it('normalizes each stored Claude archive path once without skipping individual claims', () => {
+  const source = readFileSync('src-tauri/src/cli/native_projection/catalogue_history_source.rs', 'utf8')
+  const from = source.indexOf('        for (path, values) in stored {')
+  const to = source.indexOf('        for claims in markers.values_mut()', from)
+  expect(from >= 0 && to > from).toBe(true)
+  const loop = source.slice(from, to)
+  expect(loop).toMatch(/for \(path, values\) in stored \{\s*let reuse_storage = values\.len\(\) > 1;\s*let mut storage = None;\s*for value in values/)
+  expect(loop).toMatch(/get_or_insert_with\(\|\| crate::store::normalize_path_str\(&path\)\)/)
+  expect(loop).toMatch(/total > 65_536 \|\| bytes > 8 \* 1024 \* 1024/)
+  expect(loop).toContain('!is_opencode_archive_marker(marker)')
+})

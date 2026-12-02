@@ -61,6 +61,8 @@ impl ClaudeArchiveSnapshot {
         let mut total = 0usize;
         let mut bytes = 0usize;
         for (path, values) in stored {
+            let reuse_storage = values.len() > 1;
+            let mut storage = None;
             for value in values {
                 total += 1;
                 bytes = bytes.saturating_add(value.len()).saturating_add(path.len());
@@ -73,10 +75,14 @@ impl ClaudeArchiveSnapshot {
                     uuid::Uuid::parse_str(data.last()?).ok()
                 });
                 if let Some(id) = id {
-                    markers
-                        .entry(id)
-                        .or_default()
-                        .push((crate::store::normalize_path_str(&path), value));
+                    let storage_path = if reuse_storage {
+                        storage
+                            .get_or_insert_with(|| crate::store::normalize_path_str(&path))
+                            .clone()
+                    } else {
+                        crate::store::normalize_path_str(&path)
+                    };
+                    markers.entry(id).or_default().push((storage_path, value));
                 } else if payload.is_some_and(|marker| !is_opencode_archive_marker(marker)) {
                     return Err(error("REMOTE_CATALOGUE_SOURCE_UNAVAILABLE"));
                 }
