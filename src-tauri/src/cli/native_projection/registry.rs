@@ -979,7 +979,13 @@ impl ScopeRegistry {
                     None
                 }
             })
-            .map_err(|_| safe("SOURCE_BUSY"))?;
+            .map_err(|_| {
+                safe(if background.is_some() {
+                    "SOURCE_BACKGROUND_BUSY"
+                } else {
+                    "SOURCE_BUSY"
+                })
+            })?;
         struct Permit<'a>(&'a std::sync::atomic::AtomicUsize);
         impl Drop for Permit<'_> {
             fn drop(&mut self) {

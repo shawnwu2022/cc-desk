@@ -32,6 +32,7 @@ use tauri::{Emitter, EventTarget};
 static CATALOGUE_SCAN_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 const CATALOGUE_SCAN_INTERVAL: Duration = Duration::from_secs(10);
 const CATALOGUE_BUSY_RETRY: Duration = Duration::from_millis(100);
+const CATALOGUE_BACKGROUND_BUSY_RETRY: Duration = Duration::from_secs(1);
 const HISTORY_SCAN_MAX_WAIT: Duration = Duration::from_secs(1);
 
 async fn wait_history_scan_slot<'a>(
@@ -72,29 +73,31 @@ fn history_scan_current(
     Ok(())
 }
 
-struct CatalogueScan {
+struct CatalogueScan<T> {
     stop: tokio::sync::watch::Sender<()>,
-    join: tokio::task::JoinHandle<()>,
+    join: tokio::task::JoinHandle<Option<T>>,
 }
 
-impl CatalogueScan {
+impl<T: Send + 'static> CatalogueScan<T> {
     fn try_start(
         slot: &'static tokio::sync::Semaphore,
-        work: impl FnOnce(tokio::sync::watch::Receiver<()>) + Send + 'static,
+        work: impl FnOnce(tokio::sync::watch::Receiver<()>) -> T + Send + 'static,
     ) -> Option<Self> {
         let permit = slot.try_acquire().ok()?;
         let (stop, cancelled) = tokio::sync::watch::channel(());
         let join = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             if matches!(cancelled.has_changed(), Ok(false)) {
-                work(cancelled);
+                Some(work(cancelled))
+            } else {
+                None
             }
         });
         Some(Self { stop, join })
     }
 }
 
-impl Drop for CatalogueScan {
+impl<T> Drop for CatalogueScan<T> {
     fn drop(&mut self) {
         // This prevents queued work but does not interrupt an active syscall.
         // An active job stops at its next checkpoint, even before the sender drops.
@@ -2377,10 +2380,10 @@ impl CatalogueOwner {
             let worker_stop = stop.clone();
             let scanner = CatalogueScan::try_start(&CATALOGUE_SCAN_SLOT, move |route| {
                 let RouteSource::ReadAll(portfolio, snapshot) = &owner.retained else {
-                    return;
+                    return CATALOGUE_SCAN_INTERVAL;
                 };
                 let Some(generation) = snapshot.generation() else {
-                    return;
+                    return CATALOGUE_SCAN_INTERVAL;
                 };
                 let cancelled = || {
                     !matches!(route.has_changed(), Ok(false))
@@ -2433,6 +2436,7 @@ impl CatalogueOwner {
                             "REMOTE_CATALOGUE_READ_BUDGET" => "read_budget",
                             "REMOTE_CATALOGUE_SOURCE_UNAVAILABLE" => "source_unavailable",
                             "REMOTE_CATALOGUE_SOURCE_CHANGED" => "source_changed",
+                            "SOURCE_BACKGROUND_BUSY" => "background_busy",
                             "SOURCE_BUSY" => "source_busy",
                             "REMOTE_MANAGEMENT_SCOPE_CHANGED" | "SCOPE_REVOKED" | "FORBIDDEN" => {
                                 "authority_changed"
@@ -2453,14 +2457,18 @@ impl CatalogueOwner {
                         observed.elapsed().as_millis()
                     );
                 }
+                if status == "background_busy" {
+                    CATALOGUE_BACKGROUND_BUSY_RETRY
+                } else {
+                    CATALOGUE_SCAN_INTERVAL
+                }
             });
             let pause = if let Some(mut worker) = scanner {
                 tokio::select! {
                     biased;
                     _ = stop.changed() => return,
-                    _ = &mut worker.join => {},
+                    result = &mut worker.join => result.ok().flatten().unwrap_or(CATALOGUE_SCAN_INTERVAL),
                 }
-                CATALOGUE_SCAN_INTERVAL
             } else {
                 CATALOGUE_BUSY_RETRY
             };
@@ -2648,7 +2656,7 @@ mod tests {
         .unwrap();
         start.await.unwrap();
         drop(scan);
-        assert!(CatalogueScan::try_start(&SLOT, |_| panic!("a second scan started")).is_none());
+        assert!(CatalogueScan::<()>::try_start(&SLOT, |_| panic!("a second scan started")).is_none());
         release.send(()).unwrap();
         assert!(after_stop.await.unwrap());
         let permit = tokio::time::timeout(Duration::from_secs(3), SLOT.acquire())
@@ -2656,8 +2664,8 @@ mod tests {
             .unwrap()
             .unwrap();
         drop(permit);
-        let mut successor = CatalogueScan::try_start(&SLOT, |_| {}).unwrap();
-        (&mut successor.join).await.unwrap();
+        let mut successor = CatalogueScan::try_start(&SLOT, |_| CATALOGUE_BACKGROUND_BUSY_RETRY).unwrap();
+        assert_eq!((&mut successor.join).await.unwrap(), Some(Duration::from_secs(1)));
     }
 
     #[tokio::test]

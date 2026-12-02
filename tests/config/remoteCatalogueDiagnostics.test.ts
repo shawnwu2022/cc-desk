@@ -39,3 +39,15 @@ it('retries one visible verified ordinary catalogue when the default network bec
   expect(route).not.toMatch(/loadManagement|loadArchived|archiveManaged|renameManaged/)
   expect(main).toMatch(/void onStop\(\) \{\s*projectionForeground = false;\s*stopObservingDefaultNetwork\(\);/)
 })
+
+it('retries background admission contention only, without reviving failed snapshots', () => {
+  const owner = readFileSync('src-tauri/src/remote_native_observer_catalogue_owner.rs', 'utf8')
+  const registry = readFileSync('src-tauri/src/cli/native_projection/registry.rs', 'utf8')
+  const start = owner.indexOf('let status = match rows')
+  const route = owner.slice(start, owner.indexOf('fn next_inventory_epoch(', start))
+  expect(registry).toMatch(/if background\.is_some\(\)\s*\{\s*"SOURCE_BACKGROUND_BUSY"\s*\}\s*else\s*\{\s*"SOURCE_BUSY"/)
+  expect(route).toMatch(/Err\(error\) => \{\s*snapshot\.discard\(\);/)
+  expect(route).toMatch(/"SOURCE_BACKGROUND_BUSY"\s*=>\s*"background_busy"/)
+  expect(route).toMatch(/if status == "background_busy"\s*\{\s*CATALOGUE_BACKGROUND_BUSY_RETRY\s*\}\s*else\s*\{\s*CATALOGUE_SCAN_INTERVAL/)
+  expect(route).toContain('result.ok().flatten().unwrap_or(CATALOGUE_SCAN_INTERVAL)')
+})
