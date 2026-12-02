@@ -1774,7 +1774,8 @@ impl CatalogueOwner {
                     wait_history_scan_slot(&CATALOGUE_SCAN_SLOT, cancel.clone(), end).await?;
                 tokio::task::spawn_blocking(move || {
                     let _permit = permit;
-                    let lock_cancelled = || cancel.is_cancelled() || security::owner_clock::Instant::now() >= end;
+                    let lock_cancelled =
+                        || cancel.is_cancelled() || security::owner_clock::Instant::now() >= end;
                     let current = || {
                         history_scan_current(&cancel, end, || {
                             reader.check_current()?;
@@ -1978,11 +1979,14 @@ impl CatalogueOwner {
             },
             move || async move {
                 tokio::task::spawn_blocking(move || {
-                    project_reader.check_current().map_err(|_| ReadError::Denied)?;
+                    project_reader
+                        .check_current()
+                        .map_err(|_| ReadError::Denied)?;
                     let RouteSource::ReadAll(_, snapshot) = &project_reader.retained else {
                         return Err(ReadError::Denied);
                     };
-                    let (stamp, prepared) = snapshot.read_versioned().ok_or(ReadError::Preparing)?;
+                    let (stamp, prepared) =
+                        snapshot.read_versioned().ok_or(ReadError::Preparing)?;
                     let projects = prepared.projects.clone()?;
                     if !snapshot.is_current(stamp) {
                         return Err(ReadError::Preparing);
@@ -1995,37 +1999,48 @@ impl CatalogueOwner {
             },
             move |mode| async move {
                 tokio::task::spawn_blocking(move || {
-                    session_reader.check_current().map_err(|_| ReadError::Denied)?;
+                    session_reader
+                        .check_current()
+                        .map_err(|_| ReadError::Denied)?;
                     let RouteSource::ReadAll(_, snapshot) = &session_reader.retained else {
                         return Err(ReadError::Denied);
                     };
-                    let (stamp, prepared) = snapshot.read_versioned().ok_or(ReadError::Preparing)?;
+                    let (stamp, prepared) =
+                        snapshot.read_versioned().ok_or(ReadError::Preparing)?;
                     if served_snapshot.get() != Some(&stamp) {
                         return Err(ReadError::Preparing);
                     }
                     session_reader.references.prune();
                     session_reader.history_references.prune();
-                    let listed = prepared.rows(mode)
+                    let listed = prepared
+                        .rows(mode)
                         .iter()
                         .map(|row| {
-                            let mut view = security::workbench_channel::WorkbenchSession::from(row.display.clone());
+                            let mut view = security::workbench_channel::WorkbenchSession::from(
+                                row.display.clone(),
+                            );
                             view.provider = row.provider;
                             view.project_label = row.project_label.clone();
                             view.activity_ms = row.activity_ms;
                             if mode == ListMode::Sessions {
                                 let actionable = row.live_locator.or_else(|| {
-                                    (row.display.lifecycle == security::session_catalogue::DisplayLifecycle::Closed)
+                                    (row.display.lifecycle
+                                        == security::session_catalogue::DisplayLifecycle::Closed)
                                         .then_some(row.history_locator)
                                 });
                                 view.reference = actionable.and_then(|locator| {
                                     session_reader.references.register(locator)
                                 });
                             }
-                            view.history_reference = session_reader.history_references.register(row.history_locator);
+                            view.history_reference = session_reader
+                                .history_references
+                                .register(row.history_locator);
                             view
                         })
                         .collect();
-                    session_reader.check_current().map_err(|_| ReadError::Denied)?;
+                    session_reader
+                        .check_current()
+                        .map_err(|_| ReadError::Denied)?;
                     if !snapshot.is_current(stamp) {
                         return Err(ReadError::Preparing);
                     }
@@ -2403,24 +2418,26 @@ impl CatalogueOwner {
                 let rows = owner.next_inventory_epoch().and_then(|epoch| {
                     let runtime = &owner.owner.runtime;
                     let caller = &owner.owner.caller;
-                    let batch = runtime.prepare_owner_catalogues(
-                        caller,
-                        portfolio,
-                        epoch,
-                        &current,
-                        &cancelled,
-                    )?;
+                    let batch = runtime
+                        .prepare_owner_catalogues(caller, portfolio, epoch, &current, &cancelled)?;
                     let read_mode = |mode| {
-                        batch.finish_retained_for(mode)
-                            .map_err(|_| crate::cli::profiles::error("REMOTE_CATALOGUE_READ_BUDGET"))
+                        batch.finish_retained_for(mode).map_err(|_| {
+                            crate::cli::profiles::error("REMOTE_CATALOGUE_READ_BUDGET")
+                        })
                     };
                     let sessions = read_mode(ListMode::Sessions)?;
                     let archived = read_mode(ListMode::Archived)?;
                     let projects = runtime
                         .build_owner_workspace_display(caller, portfolio, &current)
                         .map_err(|_| ReadError::Denied)
-                        .and_then(|rows| security::workbench_channel::PreparedProjects::encode(&rows));
-                    Ok(PreparedCatalogue { projects, sessions, archived })
+                        .and_then(|rows| {
+                            security::workbench_channel::PreparedProjects::encode(&rows)
+                        });
+                    Ok(PreparedCatalogue {
+                        projects,
+                        sessions,
+                        archived,
+                    })
                 });
                 let status = match rows {
                     Ok(rows) if current().is_ok() => {
@@ -2530,7 +2547,11 @@ impl CatalogueOwner {
                     let Some((stamp, rows)) = snapshot.read_versioned() else {
                         return Err(ReadError::Preparing);
                     };
-                    let rows = rows.rows(mode).iter().map(|row| row.display.clone()).collect();
+                    let rows = rows
+                        .rows(mode)
+                        .iter()
+                        .map(|row| row.display.clone())
+                        .collect();
                     self.check_current().map_err(|_| ReadError::Denied)?;
                     if !snapshot.is_current(stamp) {
                         return Err(ReadError::Preparing);
@@ -2662,7 +2683,9 @@ mod tests {
         .unwrap();
         start.await.unwrap();
         drop(scan);
-        assert!(CatalogueScan::<()>::try_start(&SLOT, |_| panic!("a second scan started")).is_none());
+        assert!(
+            CatalogueScan::<()>::try_start(&SLOT, |_| panic!("a second scan started")).is_none()
+        );
         release.send(()).unwrap();
         assert!(after_stop.await.unwrap());
         let permit = tokio::time::timeout(Duration::from_secs(3), SLOT.acquire())
@@ -2670,8 +2693,12 @@ mod tests {
             .unwrap()
             .unwrap();
         drop(permit);
-        let mut successor = CatalogueScan::try_start(&SLOT, |_| CATALOGUE_BACKGROUND_BUSY_RETRY).unwrap();
-        assert_eq!((&mut successor.join).await.unwrap(), Some(Duration::from_secs(1)));
+        let mut successor =
+            CatalogueScan::try_start(&SLOT, |_| CATALOGUE_BACKGROUND_BUSY_RETRY).unwrap();
+        assert_eq!(
+            (&mut successor.join).await.unwrap(),
+            Some(Duration::from_secs(1))
+        );
     }
 
     #[tokio::test]

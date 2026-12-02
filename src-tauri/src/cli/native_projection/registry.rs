@@ -1342,8 +1342,10 @@ fn retain_workbench_messages(
     }) {
         return Err(safe("REMOTE_HISTORY_SOURCE_CHANGED"));
     }
-    items.retain(|item| matches!(item, ResourceItem::Message { role, text, .. }
-        if workbench_message_visible(role, text)));
+    items.retain(|item| {
+        matches!(item, ResourceItem::Message { role, text, .. }
+        if workbench_message_visible(role, text))
+    });
     Ok(())
 }
 

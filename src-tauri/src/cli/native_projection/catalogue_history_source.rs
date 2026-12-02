@@ -9,7 +9,7 @@ use crate::cli::{
     types::{CliKind, SafeError, WireU64},
 };
 use cc_desk_remote_security::session_catalogue::{
-    ArchiveEvidence, DisplayLifecycle, MAX_CATALOGUE_CANDIDATES, OpaqueKey, SourceRow,
+    ArchiveEvidence, DisplayLifecycle, OpaqueKey, SourceRow, MAX_CATALOGUE_CANDIDATES,
 };
 use sha2::{Digest, Sha256};
 

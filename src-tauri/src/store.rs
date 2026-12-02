@@ -3956,7 +3956,13 @@ pub(crate) fn read_projects_state_locked_while(
         bail!("projects state read cancelled");
     }
     let lock_file = open_projects_lock(lock_path)?;
-    acquire_lock_with_label_while(&lock_file, false, Duration::from_secs(5), "projects.json", cancelled)?;
+    acquire_lock_with_label_while(
+        &lock_file,
+        false,
+        Duration::from_secs(5),
+        "projects.json",
+        cancelled,
+    )?;
     if cancelled() {
         bail!("projects state read cancelled");
     }

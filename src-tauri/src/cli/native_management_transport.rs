@@ -64,7 +64,10 @@ impl WorkbenchReferences {
 
     fn prune_at(&self, now: Instant) {
         let mut entries = self.entries.lock();
-        let WorkbenchReferenceIndex { by_locator, by_reference } = &mut *entries;
+        let WorkbenchReferenceIndex {
+            by_locator,
+            by_reference,
+        } = &mut *entries;
         by_locator.retain(|_, (reference, end)| {
             if *end > now {
                 return true;
@@ -107,8 +110,9 @@ impl WorkbenchReferences {
         if entries.by_reference.contains_key(&reference) {
             return None;
         }
-        if let Some((previous, _)) =
-            entries.by_locator.insert(locator, (reference, now + Duration::from_secs(180)))
+        if let Some((previous, _)) = entries
+            .by_locator
+            .insert(locator, (reference, now + Duration::from_secs(180)))
         {
             entries.by_reference.remove(&previous);
         }
@@ -467,8 +471,14 @@ mod workbench_reference_tests {
         let refs = WorkbenchReferences::default();
         let now = Instant::now();
         let expiry = now + Duration::from_secs(180);
-        let a = LiveCatalogueLocator { source: [1; 32], physical: [2; 32] };
-        let b = LiveCatalogueLocator { physical: [3; 32], ..a };
+        let a = LiveCatalogueLocator {
+            source: [1; 32],
+            physical: [2; 32],
+        };
+        let b = LiveCatalogueLocator {
+            physical: [3; 32],
+            ..a
+        };
         let first = [4; 32];
         let second = [5; 32];
         assert_eq!(refs.register_at_with(a, now, || first), Some(first));
@@ -482,5 +492,4 @@ mod workbench_reference_tests {
         assert!(refs.entries.lock().by_reference.is_empty());
         assert!(refs.entries.lock().by_locator.is_empty());
     }
-
 }

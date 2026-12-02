@@ -747,7 +747,8 @@ impl NativeRuntime {
         mode: cc_desk_remote_security::session_catalogue::ListMode,
         current: impl Fn() -> Result<(), SafeError>,
     ) -> Result<Vec<cc_desk_remote_security::session_catalogue::DisplayRow>, SafeError> {
-        let rows = self.read_owner_catalogue_rows(caller, retained, epoch, &current, None, false)?;
+        let rows =
+            self.read_owner_catalogue_rows(caller, retained, epoch, &current, None, false)?;
         let scope = std::collections::BTreeSet::from([retained.key()]);
         let projection = cc_desk_remote_security::session_catalogue::list(mode, &scope, &rows)
             .map_err(|_| error("REMOTE_CATALOGUE_SOURCE_CHANGED"))?;
@@ -784,8 +785,14 @@ impl NativeRuntime {
         check()?;
         let mut snapshot = cc_desk_remote_security::session_catalogue::OrdinaryPortfolio::default();
         for retained in &portfolio.sources {
-            let rows =
-                self.read_owner_catalogue_rows(caller, retained, epoch, &check, Some(cancelled), true)?;
+            let rows = self.read_owner_catalogue_rows(
+                caller,
+                retained,
+                epoch,
+                &check,
+                Some(cancelled),
+                true,
+            )?;
             snapshot
                 .push(retained.key(), rows)
                 .map_err(|_| error("REMOTE_CATALOGUE_READ_BUDGET"))?;

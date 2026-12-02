@@ -1039,7 +1039,13 @@ impl ProjectionService {
         use super::wire::{ProjectionState, ResourceKind};
         let resolve = || {
             let rows = self.read_remote_history_with_lane(
-                caller, retained, epoch, &check_pair, None, Some(lock_cancelled), false,
+                caller,
+                retained,
+                epoch,
+                &check_pair,
+                None,
+                Some(lock_cancelled),
+                false,
             )?;
             let mut found = rows.into_iter().filter(|row| {
                 row.display.source == retained.key() && row.display.physical == physical
