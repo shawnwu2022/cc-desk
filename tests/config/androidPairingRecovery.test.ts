@@ -49,11 +49,19 @@ it('rechecks only the selected saved device after initial local verification fai
 
 it('restores locally verified membership for the previously selected device first', () => {
   const create = activity.slice(activity.indexOf('public void onCreate('), activity.indexOf('public void onConfigurationChanged('))
-  expect(create).toMatch(/selected = UUID\.fromString\(last\);[\s\S]*backend\.restore\(ordinaryReadOrder\(\), identities,/)
+  expect(create).toMatch(/selected = UUID\.fromString\(last\);[\s\S]*restoreInitialDevices\(\);/)
+  expect(create).toMatch(/rows = ordinaryReadOrder\(\);[\s\S]*backend\.restore\(rows, identities,/)
   expect(backend).toMatch(/for \(Desktop desktop : candidates\) \{\s*if \(closed\.get\(\)\) return;\s*verifySavedDesktop\(desktop, keys\);/)
 })
 
 it('reports an unsuccessful manual recheck only while the device screen is visible', () => {
   const retry = activity.slice(activity.indexOf('private void retrySavedDesktop'), activity.indexOf('private void showDeviceSettings'))
   expect(retry).toMatch(/recheckingSavedDesktop = null;\s*if \(active && !showingSessions && !showingProjects && !showingSettings\) \{\s*render\(\);\s*if \(projectionForeground && !canUseDesktop\(desktop\)\)\s*android\.widget\.Toast\.makeText/)
+})
+
+it('retries skipped cold-start pairing verification from the unreadable device index card', () => {
+  const retry = activity.slice(activity.indexOf('private void restoreInitialDevices('), activity.indexOf('public void onConfigurationChanged('))
+  expect(retry).toMatch(/if \(!initialRestorePending \|\| backend == null\) return;[\s\S]*?rows = ordinaryReadOrder\(\);[\s\S]*?catch \(IOException ignored\) \{\s*return;\s*\}\s*initialRestorePending = false;[\s\S]*?backend\.restore\(rows, identities,/)
+  expect(activity).toMatch(/super\.onStart\(\);\s*restoreInitialDevices\(\);/)
+  expect(activity).toMatch(/home\.action\(card, "重试", true, \(\) -> \{\s*restoreInitialDevices\(\);\s*render\(\);\s*\}\)/)
 })

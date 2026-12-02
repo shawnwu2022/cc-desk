@@ -58,6 +58,7 @@ public final class MainActivity extends Activity {
     private UUID lastHomeSelection;
     private DesktopStore store;
     private NativeDesktopBackend backend;
+    private boolean initialRestorePending = true;
     private boolean restoringDevices;
     private WorkbenchFilter restoredSessionFilter = WorkbenchFilter.ALL;
     private UUID recheckingSavedDesktop;
@@ -113,18 +114,24 @@ public final class MainActivity extends Activity {
             catch (IllegalArgumentException ignored) {}
         }
         active = true;
-        if (backend != null) {
-            try {
-                restoringDevices = true;
-                backend.restore(ordinaryReadOrder(), identities, () -> {
-                    restoringDevices = false;
-                    if (active) render();
-                });
-            } catch (IOException ignored) {
-                restoringDevices = false;
-            }
-        }
+        restoreInitialDevices();
         render();
+    }
+
+    private void restoreInitialDevices() {
+        if (!initialRestorePending || backend == null) return;
+        List<DesktopBackend.Desktop> rows;
+        try {
+            rows = ordinaryReadOrder();
+        } catch (IOException ignored) {
+            return;
+        }
+        initialRestorePending = false;
+        restoringDevices = true;
+        backend.restore(rows, identities, () -> {
+            restoringDevices = false;
+            if (active) render();
+        });
     }
 
     @Override public void onConfigurationChanged(android.content.res.Configuration configuration) {
@@ -210,7 +217,10 @@ public final class MainActivity extends Activity {
             LinearLayout card = home.card(content);
             home.title(card, "无法读取设备", 19, true);
             home.body(card, "本机保存的设备暂不可用，没有发起连接。", 15);
-            home.action(card, "重试", true, this::render);
+            home.action(card, "重试", true, () -> {
+                restoreInitialDevices();
+                render();
+            });
         }
         if (scrollY > 0 && (paletteSource == null || scrollScope != null)) {
             RemoteHomeView shown = home;
@@ -1614,6 +1624,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
+        restoreInitialDevices();
         projectionForeground = true;
         if (backend != null) {
             long epoch = ++projectForegroundEpoch;
