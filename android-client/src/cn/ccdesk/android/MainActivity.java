@@ -890,7 +890,7 @@ public final class MainActivity extends Activity {
                 String query, SessionSearchCoverage coverage) {
             for (int i = 0; i < sources.size(); i++) coverage.add(SessionSearchCoverage.Device.LOADED);
             int matched = WorkbenchFlatCatalogue.paint(sources, query, row -> filter.includes(row.lifecycle),
-                row -> row.title, row -> row.activityMs,
+                row -> row.title, row -> "open".equals(row.lifecycle), row -> row.activityMs,
                 (source, row) -> renderCatalogueEntry(results, source.desktop, source.name, row, false));
             if (matched == 0 && query.isEmpty()) home.body(results, "没有符合当前筛选的会话。", 13);
             return matched != 0;

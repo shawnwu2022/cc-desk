@@ -56,13 +56,13 @@ public final class WorkbenchFlatCatalogueTest {
             WorkbenchFilter filter, WorkbenchFlatCatalogue.Painter<String, Row> paint) {
         if (projection.alreadyPainted(sources, query, filter)) return 0;
         int count = WorkbenchFlatCatalogue.paint(sources, query, row -> filter.includes(row.lifecycle),
-            row -> row.title, row -> row.activity, paint);
+            row -> row.title, row -> "open".equals(row.lifecycle), row -> row.activity, paint);
         projection.remember(sources, query, filter);
         return count;
     }
 
     public static void main(String[] args) {
-        Row a = new Row(30, "duplicate", "closed"), b = new Row(30, "duplicate", "open");
+        Row a = new Row(40, "duplicate", "closed"), b = new Row(30, "duplicate", "open");
         Row c = new Row(31, "first", "open"), d = new Row(30, "duplicate", "open");
         List<Row> left = Arrays.asList(a, b), right = Arrays.asList(c, d);
         var x = source("x", "host-x", "relay1", "Lan", left);
@@ -73,14 +73,14 @@ public final class WorkbenchFlatCatalogueTest {
         List<String> devices = new ArrayList<>();
         int first = redraw(projection, sources, "", WorkbenchFilter.ALL,
             (source, row) -> { rows.add(row); devices.add(source.desktop); });
-        check(first == 4 && rows.equals(Arrays.asList(c, a, b, d)), "descending stable original tie order");
-        check(devices.equals(Arrays.asList("y", "x", "x", "y")), "each paint retains exact source");
+        check(first == 4 && rows.equals(Arrays.asList(c, b, d, a)), "open first, then descending activity with stable ties");
+        check(devices.equals(Arrays.asList("y", "x", "y", "x")), "each paint retains exact source");
         rows.clear();
         check(redraw(projection, sources, "duplicate", WorkbenchFilter.OPEN,
                 (source, row) -> rows.add(row)) == 2 && rows.equals(Arrays.asList(b, d)), "title plus lifecycle");
         rows.clear();
         check(redraw(projection, sources, "lan", WorkbenchFilter.ALL,
-                (source, row) -> rows.add(row)) == 2 && rows.equals(Arrays.asList(a, b)), "device alias match");
+                (source, row) -> rows.add(row)) == 2 && rows.equals(Arrays.asList(b, a)), "device alias match preserves open-first order");
         check(!projection.alreadyPainted(sources, "missing", WorkbenchFilter.ALL), "query change");
         check(!projection.alreadyPainted(sources, "lan", WorkbenchFilter.CLOSED), "lifecycle change");
         check(!projection.alreadyPainted(Arrays.asList(y, x), "lan", WorkbenchFilter.ALL), "host order change");

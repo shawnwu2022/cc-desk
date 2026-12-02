@@ -35,11 +35,13 @@ final class WorkbenchFlatCatalogue<D, R> {
     private static final class Entry<D, R> {
         final Source<D, R> source;
         final R row;
+        final boolean open;
         final long activity;
 
-        Entry(Source<D, R> source, R row, long activity) {
+        Entry(Source<D, R> source, R row, boolean open, long activity) {
             this.source = source;
             this.row = row;
+            this.open = open;
             this.activity = activity;
         }
     }
@@ -69,15 +71,17 @@ final class WorkbenchFlatCatalogue<D, R> {
     }
 
     static <D, R> int paint(List<Source<D, R>> sources, String query, Predicate<R> includes,
-            java.util.function.Function<R, String> title, ToLongFunction<R> activity, Painter<D, R> painter) {
+            java.util.function.Function<R, String> title, Predicate<R> isOpen,
+            ToLongFunction<R> activity, Painter<D, R> painter) {
         List<Entry<D, R>> ordered = new ArrayList<>();
         for (Source<D, R> source : sources) {
             boolean nameMatches = SessionTitleFilter.matches(query, source.name, null);
             for (R row : source.rows)
                 if (includes.test(row) && (nameMatches || SessionTitleFilter.matches(query, null, title.apply(row))))
-                    ordered.add(new Entry<>(source, row, activity.applyAsLong(row)));
+                    ordered.add(new Entry<>(source, row, isOpen.test(row), activity.applyAsLong(row)));
         }
-        ordered.sort((a, b) -> Long.compare(b.activity, a.activity));
+        ordered.sort(java.util.Comparator.<Entry<D, R>, Boolean>comparing(entry -> !entry.open)
+            .thenComparing((a, b) -> Long.compare(b.activity, a.activity)));
         for (Entry<D, R> entry : ordered) painter.paint(entry.source, entry.row);
         return ordered.size();
     }
