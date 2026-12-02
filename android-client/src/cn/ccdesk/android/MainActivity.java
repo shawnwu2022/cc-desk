@@ -28,6 +28,7 @@ public final class MainActivity extends Activity {
     private static final String APPEARANCE = "appearance";
     private static final long ORDINARY_RETRY_MS = 5 * 60_000L;
     private static final long PREPARING_RETRY_MS = 3_000L;
+    private static final long NETWORK_SETTLE_MS = 500L;
     private static final int MAX_PREPARING_RETRIES = SharedCatalogueProgress.FAST_RETRY_LIMIT;
     private LinearLayout content;
     private RemoteHomeView home;
@@ -51,6 +52,10 @@ public final class MainActivity extends Activity {
     private final java.util.Set<UUID> initialSessionLoads = new java.util.HashSet<>();
     private final Handler sessionRetryHandler = new Handler(Looper.getMainLooper());
     private final Runnable retryOrdinarySessions = this::retryOrdinarySessionsWhileForeground;
+    private final Runnable retryAfterNetworkChange = this::retryOrdinaryAfterNetworkChange;
+    private android.net.ConnectivityManager connectivityManager;
+    private android.net.ConnectivityManager.NetworkCallback networkCallback;
+    private android.net.Network validatedNetwork;
     private final Runnable retryPreparingCatalogues = this::retryPreparingCataloguesWhileForeground;
     private final java.util.Map<UUID, Integer> preparingRetries = new java.util.HashMap<>();
     private final java.util.Map<UUID, TextView> managementViewports = new java.util.HashMap<>();
@@ -1642,10 +1647,77 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void observeDefaultNetwork() {
+        if (networkCallback != null) return;
+        android.net.ConnectivityManager manager = getSystemService(android.net.ConnectivityManager.class);
+        if (manager == null) return;
+        android.net.ConnectivityManager.NetworkCallback callback =
+                new android.net.ConnectivityManager.NetworkCallback() {
+            @Override public void onCapabilitiesChanged(android.net.Network network, android.net.NetworkCapabilities caps) {
+                if (networkCallback != this) return;
+                if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                    onLost(network);
+                    return;
+                }
+                if (network.equals(validatedNetwork)) return;
+                validatedNetwork = network;
+                sessionRetryHandler.removeCallbacks(retryAfterNetworkChange);
+                sessionRetryHandler.postDelayed(retryAfterNetworkChange, NETWORK_SETTLE_MS);
+            }
+
+            @Override public void onLost(android.net.Network network) {
+                if (networkCallback != this || !network.equals(validatedNetwork)) return;
+                validatedNetwork = null;
+                sessionRetryHandler.removeCallbacks(retryAfterNetworkChange);
+            }
+        };
+        try {
+            manager.registerDefaultNetworkCallback(callback, sessionRetryHandler);
+            connectivityManager = manager;
+            networkCallback = callback;
+        } catch (RuntimeException unavailable) {
+            // Older/vendor-specific behavior must not disable the existing retry path.
+        }
+    }
+
+    private void stopObservingDefaultNetwork() {
+        android.net.ConnectivityManager.NetworkCallback callback = networkCallback;
+        networkCallback = null;
+        validatedNetwork = null;
+        sessionRetryHandler.removeCallbacks(retryAfterNetworkChange);
+        if (callback != null && connectivityManager != null) {
+            try { connectivityManager.unregisterNetworkCallback(callback); }
+            catch (RuntimeException alreadyLost) { /* Existing timer remains the fallback. */ }
+        }
+        connectivityManager = null;
+    }
+
+    private void retryOrdinaryAfterNetworkChange() {
+        if (!active || !projectionForeground || !showingSessions || backend == null
+                || controlPanel != null || transcriptDesktop != null || validatedNetwork == null) return;
+        try {
+            if (connectivityManager == null || !validatedNetwork.equals(connectivityManager.getActiveNetwork()))
+                return;
+            for (DesktopBackend.Desktop row : ordinaryReadOrder()) {
+                if ((selected != null && !selected.equals(row.localId))
+                        || !canUseDesktop(row) || !canAutomaticallyReadCatalogue(row)
+                        || !initialSessionLoads.contains(row.localId)) continue;
+                DesktopBackend.State state = backend.state(row);
+                if (state == DesktopBackend.State.DISCONNECTED || state == DesktopBackend.State.UNAVAILABLE) {
+                    readOrdinaryAutomatically(row);
+                    return;
+                }
+            }
+        } catch (IOException | SecurityException ignored) {
+            // A missing trusted device index or network hint never starts a request.
+        }
+    }
+
     @Override protected void onStart() {
         super.onStart();
         restoreInitialDevices();
         projectionForeground = true;
+        observeDefaultNetwork();
         boolean returned = returnedFromStop;
         returnedFromStop = false;
         if (backend != null) {
@@ -1669,6 +1741,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStop() {
         projectionForeground = false;
+        stopObservingDefaultNetwork();
         returnedFromStop = true;
         catalogueForegroundEpoch++;
         projectForegroundReady = false;

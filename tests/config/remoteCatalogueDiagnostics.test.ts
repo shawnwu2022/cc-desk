@@ -24,3 +24,18 @@ it('serves one prepared workbench revision without reading source data in the re
   expect(reconcile.match(/prepare_owner_catalogues\(/g)).toHaveLength(1)
   expect(reconcile).toMatch(/read_mode\(ListMode::Sessions\)[\s\S]*read_mode\(ListMode::Archived\)[\s\S]*build_owner_workspace_display/)
 })
+
+it('retries one visible verified ordinary catalogue when the default network becomes usable', () => {
+  const main = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
+  const manifest = readFileSync('android-client/AndroidManifest.xml', 'utf8')
+  const start = main.indexOf('    private void observeDefaultNetwork()')
+  const end = main.indexOf('    @Override protected void onStart()', start)
+  const route = main.slice(start, end)
+  expect(manifest).toContain('android.permission.ACCESS_NETWORK_STATE')
+  expect(route).toMatch(/NET_CAPABILITY_VALIDATED[\s\S]*removeCallbacks\(retryAfterNetworkChange\)[\s\S]*postDelayed\(retryAfterNetworkChange, NETWORK_SETTLE_MS\)/)
+  expect(route).toContain('registerDefaultNetworkCallback(callback, sessionRetryHandler)')
+  expect(route).toContain('unregisterNetworkCallback(callback)')
+  expect(route).toMatch(/!showingSessions[\s\S]*transcriptDesktop != null[\s\S]*!canUseDesktop\(row\)[\s\S]*state == DesktopBackend.State.DISCONNECTED[\s\S]*state == DesktopBackend.State.UNAVAILABLE[\s\S]*readOrdinaryAutomatically\(row\);\s*return;/)
+  expect(route).not.toMatch(/loadManagement|loadArchived|archiveManaged|renameManaged/)
+  expect(main).toMatch(/void onStop\(\) \{\s*projectionForeground = false;\s*stopObservingDefaultNetwork\(\);/)
+})
