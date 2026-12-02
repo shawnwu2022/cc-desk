@@ -11,6 +11,7 @@ Android session recovery and clearer status
 - When the saved device list becomes readable again, the app retries verification of the original pairing without asking you to pair again.
 - The app reports an unsuccessful manual pairing check and keeps the saved pairing record.
 - Session browsing keeps the selected lifecycle filter when Android recreates the screen. Search text and session contents are not saved.
+- If a selected session action is confirmed not sent, the app can reread the session list for that desktop without retrying the action.
 - Test channel only. Physical-device reconnect, history opening and live status synchronization remain unverified.
 
 ## [0.28.0-rc.25]

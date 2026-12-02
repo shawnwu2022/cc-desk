@@ -777,6 +777,7 @@ impl NativeRuntime {
         epoch: super::types::WireU64,
         current: impl Fn() -> Result<(), SafeError>,
         cancelled: &dyn Fn() -> bool,
+        full_phone: bool,
     ) -> Result<cc_desk_remote_security::session_catalogue::OrdinaryPortfolio, SafeError> {
         let check = || {
             current()?;
@@ -791,7 +792,7 @@ impl NativeRuntime {
                 epoch,
                 &check,
                 Some(cancelled),
-                true,
+                full_phone,
             )?;
             snapshot
                 .push(retained.key(), rows)

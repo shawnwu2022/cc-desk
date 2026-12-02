@@ -2418,8 +2418,11 @@ impl CatalogueOwner {
                 let rows = owner.next_inventory_epoch().and_then(|epoch| {
                     let runtime = &owner.owner.runtime;
                     let caller = &owner.owner.caller;
-                    let batch = runtime
-                        .prepare_owner_catalogues(caller, portfolio, epoch, &current, &cancelled)?;
+                    let full_phone = matches!(owner.purpose, RoutePurpose::Workbench)
+                        && owner.device.full_access_recorded;
+                    let batch = runtime.prepare_owner_catalogues(
+                        caller, portfolio, epoch, &current, &cancelled, full_phone,
+                    )?;
                     let read_mode = |mode| {
                         batch.finish_retained_for(mode).map_err(|_| {
                             crate::cli::profiles::error("REMOTE_CATALOGUE_READ_BUDGET")

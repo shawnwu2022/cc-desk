@@ -128,3 +128,15 @@ it('checks bounded workbench display strings without cloning each title or alias
   const catalogue = readFileSync(security + 'session_catalogue.rs', 'utf8')
   expect(catalogue).toContain('valid_display_fields(mode, row.lifecycle, &row.title)')
 })
+
+
+it('keeps derived Claude titles within the fully authorized workbench route', () => {
+  const owner = readFileSync('src-tauri/src/remote_native_observer_catalogue_owner.rs', 'utf8')
+  const reconcile = owner.slice(owner.indexOf('async fn reconcile_catalogue('), owner.indexOf('fn next_inventory_epoch('))
+  expect(reconcile).toMatch(/let full_phone\s*=\s*matches!\(owner\.purpose, RoutePurpose::Workbench\)\s*&& owner\.device\.full_access_recorded;/)
+  expect(reconcile).toMatch(/\.prepare_owner_catalogues\(\s*caller,\s*portfolio,\s*epoch,\s*&current,\s*&cancelled,\s*full_phone,?\s*\)/)
+  const runtime = readFileSync('src-tauri/src/cli/native_runtime.rs', 'utf8')
+  const prepare = runtime.slice(runtime.indexOf('fn prepare_owner_catalogues('), runtime.indexOf('fn read_owner_catalogue_rows('))
+  expect(prepare).toMatch(/fn prepare_owner_catalogues\([\s\S]*?full_phone: bool,/)
+  expect(prepare).toMatch(/self\.read_owner_catalogue_rows\(\s*caller,\s*retained,\s*epoch,\s*&check,\s*Some\(cancelled\),\s*full_phone,?\s*\)/)
+})

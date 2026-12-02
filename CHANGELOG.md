@@ -10,6 +10,7 @@
 - Report unsuccessful manual pairing rechecks and preserve the existing pairing.
 - Keep the lifecycle filter during Android activity recreation without persisting search or session data.
 - Preserve the current history page on a temporary pagination failure and prioritize the selected desktop during initial catalogue loading.
+- Reread the selected desktop catalogue after a session action is refused before dispatch, without replaying the action.
 
 ### Validation scope
 
