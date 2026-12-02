@@ -255,8 +255,7 @@ public final class MainActivity extends Activity {
         clearProjectPage();
         showingSessions = sessions;
         if (!sessions) stopManagementViews();
-        loadInitialOrdinarySessions();
-        schedulePreparingCatalogueRetry();
+        reconcileOrdinaryCatalogue();
         render();
     }
 
@@ -269,8 +268,7 @@ public final class MainActivity extends Activity {
         showingProjects = false;
         clearProjectPage();
         stopManagementViews();
-        loadInitialOrdinarySessions();
-        schedulePreparingCatalogueRetry();
+        reconcileOrdinaryCatalogue();
         render();
     }
 
@@ -950,8 +948,7 @@ public final class MainActivity extends Activity {
         showingSessions = true;
         if (localId == null) getPreferences(MODE_PRIVATE).edit().remove("selected").apply();
         else getPreferences(MODE_PRIVATE).edit().putString("selected", localId.toString()).apply();
-        loadInitialOrdinarySessions();
-        schedulePreparingCatalogueRetry();
+        reconcileOrdinaryCatalogue();
         render();
     }
 
@@ -992,16 +989,22 @@ public final class MainActivity extends Activity {
         return rows;
     }
 
-    private void loadInitialOrdinarySessions() {
+    private void reconcileOrdinaryCatalogue() {
         if (!active || !projectionForeground || backend == null || controlPanel != null) return;
         try {
-            for (DesktopBackend.Desktop row : ordinaryReadOrder()) {
-                if (canUseDesktop(row) && canAutomaticallyReadCatalogue(row)
-                        && backend.state(row) == DesktopBackend.State.DISCONNECTED
-                        && initialSessionLoads.add(row.localId)) readOrdinaryAutomatically(row);
-            }
+            List<DesktopBackend.Desktop> rows = ordinaryReadOrder();
+            loadInitialOrdinarySessions(rows);
+            schedulePreparingCatalogueRetry(rows);
         } catch (IOException ignored) {
-            // 设备页继续展示现有的本地读取失败提示。
+            // An unreadable device index is not grounds for an automatic read.
+        }
+    }
+
+    private void loadInitialOrdinarySessions(List<DesktopBackend.Desktop> rows) {
+        for (DesktopBackend.Desktop row : rows) {
+            if (canUseDesktop(row) && canAutomaticallyReadCatalogue(row)
+                    && backend.state(row) == DesktopBackend.State.DISCONNECTED
+                    && initialSessionLoads.add(row.localId)) readOrdinaryAutomatically(row);
         }
     }
 
@@ -1027,28 +1030,23 @@ public final class MainActivity extends Activity {
         sessionRetryHandler.postDelayed(retryOrdinarySessions, ORDINARY_RETRY_MS);
     }
 
-    private void schedulePreparingCatalogueRetry() {
-        if (!active || !projectionForeground || backend == null || controlPanel != null) return;
-        try {
-            boolean pending = false;
-            java.util.Set<UUID> inProgress = new java.util.HashSet<>();
-            for (DesktopBackend.Desktop row : store.read()) {
-                if (!canUseDesktop(row)) continue;
-                DesktopBackend.State state = backend.state(row);
-                boolean failedOrdinary = backend.ordinaryCatalogueReadFailed(row);
-                // Preserve the budget across each asynchronous retry's loading transition.
-                if (state == DesktopBackend.State.LOADING_SHARES
-                        || state == DesktopBackend.State.CATALOGUE_PREPARING || failedOrdinary) inProgress.add(row.localId);
-                if (canAutomaticallyReadCatalogue(row) && SharedCatalogueProgress.mayRetryAutomatically(
-                        state == DesktopBackend.State.CATALOGUE_PREPARING, failedOrdinary,
-                        preparingRetries.getOrDefault(row.localId, 0))) pending = true;
-            }
-            preparingRetries.keySet().retainAll(inProgress);
-            if (pending && !sessionRetryHandler.hasCallbacks(retryPreparingCatalogues))
-                sessionRetryHandler.postDelayed(retryPreparingCatalogues, PREPARING_RETRY_MS);
-        } catch (IOException ignored) {
-            // An unreadable device index is not grounds for a retry.
+    private void schedulePreparingCatalogueRetry(List<DesktopBackend.Desktop> rows) {
+        boolean pending = false;
+        java.util.Set<UUID> inProgress = new java.util.HashSet<>();
+        for (DesktopBackend.Desktop row : rows) {
+            if (!canUseDesktop(row)) continue;
+            DesktopBackend.State state = backend.state(row);
+            boolean failedOrdinary = backend.ordinaryCatalogueReadFailed(row);
+            // Preserve the budget across each asynchronous retry's loading transition.
+            if (state == DesktopBackend.State.LOADING_SHARES
+                    || state == DesktopBackend.State.CATALOGUE_PREPARING || failedOrdinary) inProgress.add(row.localId);
+            if (canAutomaticallyReadCatalogue(row) && SharedCatalogueProgress.mayRetryAutomatically(
+                    state == DesktopBackend.State.CATALOGUE_PREPARING, failedOrdinary,
+                    preparingRetries.getOrDefault(row.localId, 0))) pending = true;
         }
+        preparingRetries.keySet().retainAll(inProgress);
+        if (pending && !sessionRetryHandler.hasCallbacks(retryPreparingCatalogues))
+            sessionRetryHandler.postDelayed(retryPreparingCatalogues, PREPARING_RETRY_MS);
     }
 
     private void retryPreparingCataloguesWhileForeground() {
@@ -1622,8 +1620,7 @@ public final class MainActivity extends Activity {
     }
 
     private void updateConnectionViews() {
-        loadInitialOrdinarySessions();
-        schedulePreparingCatalogueRetry();
+        reconcileOrdinaryCatalogue();
         if (controlPanel == null) { render(); return; }
         DesktopBackend.Desktop desktop = controlDesktop;
         long original = controlHandle;
@@ -1791,9 +1788,8 @@ public final class MainActivity extends Activity {
                 }
             });
         }
-        loadInitialOrdinarySessions();
+        reconcileOrdinaryCatalogue();
         sessionRetryHandler.postDelayed(retryOrdinarySessions, ORDINARY_RETRY_MS);
-        schedulePreparingCatalogueRetry();
     }
 
     @Override protected void onStop() {
@@ -2025,7 +2021,7 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (!active || epoch != enrollmentEpoch) return;
                     finishEnrollment(epoch, PairingNotice.SAVED);
-                    loadInitialOrdinarySessions();
+                    reconcileOrdinaryCatalogue();
                 });
             }
             @Override public void state(DesktopBackend.EnrollmentState state) {

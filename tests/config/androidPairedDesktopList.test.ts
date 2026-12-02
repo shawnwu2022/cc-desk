@@ -28,10 +28,10 @@ describe('Android paired desktop list wiring', () => {
     expect(activity).not.toContain('name + " · " + row.hostId')
   })
   it('AndroidDesktopList_AutomaticallyLoadsOnlyVerifiedOrdinarySessions_004', () => {
-    expect(onStart).toContain('loadInitialOrdinarySessions();')
-    expect(activity).toMatch(/private void updateConnectionViews\(\) \{\s+loadInitialOrdinarySessions\(\)/)
-    expect(activity).toMatch(/finishEnrollment\(epoch, PairingNotice.SAVED\);\s+loadInitialOrdinarySessions\(\)/)
-    const initial = activity.slice(activity.indexOf('private void loadInitialOrdinarySessions('),
+    expect(onStart).toContain('reconcileOrdinaryCatalogue();')
+    expect(activity).toMatch(/private void updateConnectionViews\(\) \{\s+reconcileOrdinaryCatalogue\(\)/)
+    expect(activity).toMatch(/finishEnrollment\(epoch, PairingNotice.SAVED\);\s+reconcileOrdinaryCatalogue\(\)/)
+    const initial = activity.slice(activity.indexOf('private void reconcileOrdinaryCatalogue('),
       activity.indexOf('private void retryOrdinarySessionsWhileForeground('))
     expect(initial).toContain('if (!active || !projectionForeground || backend == null || controlPanel != null) return;')
     expect(initial).toMatch(/canUseDesktop\(row\) && canAutomaticallyReadCatalogue\(row\)\s+&& backend\.state\(row\) == DesktopBackend\.State\.DISCONNECTED\s+&& initialSessionLoads\.add\(row\.localId\)\) readOrdinaryAutomatically\(row\);/)
@@ -65,8 +65,8 @@ it('AndroidDeviceHome_PutsSavedComputersFirstAndMovesSetupIntoADisclosure', () =
 })
 
 it('AndroidDesktopList_RetriesPreparingOnAForegroundOnlyBoundedReadPath', () => {
-  expect(activity).toMatch(/updateConnectionViews\(\) \{\s*loadInitialOrdinarySessions\(\);\s*schedulePreparingCatalogueRetry\(\)/)
-  expect(onStart).toContain('schedulePreparingCatalogueRetry();')
+  expect(activity).toMatch(/updateConnectionViews\(\) \{\s*reconcileOrdinaryCatalogue\(\)/)
+  expect(onStart).toContain('reconcileOrdinaryCatalogue();')
   expect(activity).toMatch(/onStop\(\) \{[^}]*removeCallbacks\(retryPreparingCatalogues\)/)
   const retry = activity.slice(activity.indexOf('private void retryPreparingCataloguesWhileForeground('), activity.indexOf('private void refreshDesktop('))
   expect(retry).toContain('if (!active || !projectionForeground || backend == null || controlPanel != null) return;')
@@ -93,5 +93,19 @@ it('limits automatic catalogue reads to the selected desktop and starts newly vi
   expect(gate).toContain('if (selected != null && !selected.equals(desktop.localId)) return false;')
   const select = activity.slice(activity.indexOf('private void select(UUID localId)'),
     activity.indexOf('private String displayName('))
-  expect(select).toMatch(/selected = localId;[\s\S]*?loadInitialOrdinarySessions\(\);\s*schedulePreparingCatalogueRetry\(\);/)
+  expect(select).toMatch(/selected = localId;[\s\S]*?reconcileOrdinaryCatalogue\(\);/)
+})
+
+it('AndroidDesktopList_ReconcilesInitialAndRetryFromOneIndexRead', () => {
+  const reconcile = activity.slice(activity.indexOf('private void reconcileOrdinaryCatalogue('),
+    activity.indexOf('private void loadInitialOrdinarySessions('))
+  expect(reconcile).toContain('List<DesktopBackend.Desktop> rows = ordinaryReadOrder();')
+  expect(reconcile).toContain('loadInitialOrdinarySessions(rows);')
+  expect(reconcile).toContain('schedulePreparingCatalogueRetry(rows);')
+  expect(reconcile.match(/ordinaryReadOrder\(\)/g)).toHaveLength(1)
+  expect(reconcile).not.toContain('store.read()')
+  const schedule = activity.slice(activity.indexOf('private void schedulePreparingCatalogueRetry('),
+    activity.indexOf('private void retryPreparingCataloguesWhileForeground('))
+  expect(schedule).toContain('for (DesktopBackend.Desktop row : rows)')
+  expect(schedule).not.toContain('store.read()')
 })
