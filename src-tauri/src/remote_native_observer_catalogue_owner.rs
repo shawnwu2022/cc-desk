@@ -1022,6 +1022,7 @@ impl CatalogueOwner {
                     route.next_inventory_epoch().ok()?,
                     offset,
                     Some(&key),
+                    &|| std::time::Instant::now() >= end,
                     current,
                 )
                 .ok()?;
@@ -1773,6 +1774,7 @@ impl CatalogueOwner {
                     wait_history_scan_slot(&CATALOGUE_SCAN_SLOT, cancel.clone(), end).await?;
                 tokio::task::spawn_blocking(move || {
                     let _permit = permit;
+                    let lock_cancelled = || cancel.is_cancelled() || security::owner_clock::Instant::now() >= end;
                     let current = || {
                         history_scan_current(&cancel, end, || {
                             reader.check_current()?;
@@ -1795,6 +1797,7 @@ impl CatalogueOwner {
                                 .map_err(|_| ReadError::Denied)?,
                             request.offset,
                             None,
+                            &lock_cancelled,
                             current,
                         )
                         .map_err(|_| ReadError::Denied)

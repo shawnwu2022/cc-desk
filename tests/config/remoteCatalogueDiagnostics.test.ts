@@ -77,3 +77,12 @@ it('normalizes each stored Claude archive path once without skipping individual 
   expect(loop).toMatch(/total > 65_536 \|\| bytes > 8 \* 1024 \* 1024/)
   expect(loop).toContain('!is_opencode_archive_marker(marker)')
 })
+
+it('bounds remote archive lock retries to the owner read lifetime', () => {
+  const owner = readFileSync('src-tauri/src/remote_native_observer_catalogue_owner.rs', 'utf8')
+  const service = readFileSync('src-tauri/src/cli/native_projection/service.rs', 'utf8')
+  const store = readFileSync('src-tauri/src/store.rs', 'utf8')
+  expect(owner).toContain('let lock_cancelled = || cancel.is_cancelled() || security::owner_clock::Instant::now() >= end;')
+  expect(service).toContain('read_projects_state_locked_while')
+  expect(store).toMatch(/while[\s\S]*if cancelled\(\) \{[\s\S]*try_lock_shared\(\)/)
+})

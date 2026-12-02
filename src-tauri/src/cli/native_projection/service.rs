@@ -991,6 +991,7 @@ impl ProjectionService {
             epoch,
             &check_pair,
             background_cancelled,
+            background_cancelled,
             full_phone,
         )?;
         let document = self.launch.repository().read()?;
@@ -1032,11 +1033,14 @@ impl ProjectionService {
         epoch: crate::cli::types::WireU64,
         offset: u32,
         expected_run: Option<&crate::cli::run_registry::RunKey>,
+        lock_cancelled: &dyn Fn() -> bool,
         check_pair: impl Fn() -> Result<(), SafeError>,
     ) -> Result<(Vec<(bool, String, bool)>, bool), SafeError> {
         use super::wire::{ProjectionState, ResourceKind};
         let resolve = || {
-            let rows = self.read_remote_scoped_history(caller, retained, epoch, &check_pair)?;
+            let rows = self.read_remote_history_with_lane(
+                caller, retained, epoch, &check_pair, None, Some(lock_cancelled), false,
+            )?;
             let mut found = rows.into_iter().filter(|row| {
                 row.display.source == retained.key() && row.display.physical == physical
             });
@@ -1141,7 +1145,7 @@ impl ProjectionService {
         epoch: crate::cli::types::WireU64,
         check_pair: impl Fn() -> Result<(), SafeError>,
     ) -> Result<Vec<super::catalogue_history_source::ScopedHistoryRow>, SafeError> {
-        self.read_remote_history_with_lane(caller, retained, epoch, check_pair, None, false)
+        self.read_remote_history_with_lane(caller, retained, epoch, check_pair, None, None, false)
     }
 
     #[cfg(all(windows, feature = "remote-observer"))]
@@ -1152,6 +1156,7 @@ impl ProjectionService {
         epoch: crate::cli::types::WireU64,
         check_pair: impl Fn() -> Result<(), SafeError>,
         background_cancelled: Option<&dyn Fn() -> bool>,
+        lock_cancelled: Option<&dyn Fn() -> bool>,
         full_phone: bool,
     ) -> Result<Vec<super::catalogue_history_source::ScopedHistoryRow>, SafeError> {
         let caller_owner = owner(caller);
@@ -1171,7 +1176,10 @@ impl ProjectionService {
                 projects.insert(id.clone(),ClaudeArchiveProject {root:root.key().to_owned(), aliases});
             }
             let (data,lock)=crate::store::data_and_lock_paths().map_err(|_|error("REMOTE_CATALOGUE_SOURCE_UNAVAILABLE"))?;
-            let stored=crate::store::read_projects_state_locked(&data,&lock).map_err(|_|error("REMOTE_CATALOGUE_SOURCE_UNAVAILABLE"))?;
+            let stored = match lock_cancelled {
+                Some(cancelled) => crate::store::read_projects_state_locked_while(&data, &lock, cancelled),
+                None => crate::store::read_projects_state_locked(&data, &lock),
+            }.map_err(|_| error("REMOTE_CATALOGUE_SOURCE_UNAVAILABLE"))?;
             ClaudeArchiveSnapshot::new(projects,stored.archived_sessions).map(Some)
         };
         check_pair()?;
