@@ -292,3 +292,14 @@ it('keeps ready ordinary computers in the aggregate list while other computers u
   expect(paint).toContain('if (chosen != null) return null;')
   expect(paint).toContain('return sources.isEmpty() ? null : sources;')
 })
+
+it('AndroidSessionBrowser_InvalidRenameKeepsEditorOpenWithoutInvokingDesktop', () => {
+  const main = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
+  const rename = main.slice(main.indexOf('private void askSessionTitle('), main.indexOf('private void openControl('))
+  expect(rename).toContain('.setPositiveButton("保存", null).create()')
+  expect(rename).toContain('getButton(AlertDialog.BUTTON_POSITIVE)')
+  expect(rename).toMatch(/if \(value\.isEmpty\(\)\) \{\s*title\.setError\([^\n]+\);\s*return;\s*\}/)
+  expect(rename).toMatch(/if \(value\.getBytes\(java\.nio\.charset\.StandardCharsets\.UTF_8\)\.length > 256\) \{\s*title\.setError\([^\n]+\);\s*return;\s*\}/)
+  expect(rename).toMatch(/dialog\.dismiss\(\);\s*apply\.accept\(value\);/)
+  expect(rename).not.toContain('LengthFilter(256)')
+})

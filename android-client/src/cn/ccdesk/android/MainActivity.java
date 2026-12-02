@@ -1561,16 +1561,26 @@ public final class MainActivity extends Activity {
     private void askSessionTitle(String original, java.util.function.Consumer<String> apply) {
         android.widget.EditText title = new android.widget.EditText(this);
         title.setSingleLine(true);
-        title.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(256)});
         title.setText(original);
         title.selectAll();
-        new android.app.AlertDialog.Builder(this).setTitle("改名").setView(title)
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("改名").setView(title)
             .setNegativeButton("取消", null)
-            .setPositiveButton("保存", (dialog, which) -> {
+            .setPositiveButton("保存", null).create();
+        dialog.setOnShowListener(unused -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            .setOnClickListener(view -> {
                 String value = title.getText().toString().trim();
-                if (!value.isEmpty() && value.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 256)
-                    apply.accept(value);
-            }).show();
+                if (value.isEmpty()) {
+                    title.setError("会话名称不能为空。");
+                    return;
+                }
+                if (value.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 256) {
+                    title.setError("会话名称太长，请缩短后保存（最多 256 字节）。");
+                    return;
+                }
+                dialog.dismiss();
+                apply.accept(value);
+            }));
+        dialog.show();
     }
 
     private void openControl(DesktopBackend.Desktop desktop, String source) {
