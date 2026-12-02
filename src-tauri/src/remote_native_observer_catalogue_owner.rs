@@ -130,6 +130,7 @@ struct TerminalReservation {
     dialogue_locator: Option<security::session_catalogue::LiveCatalogueLocator>,
 }
 
+#[derive(PartialEq, Eq)]
 struct PreparedCatalogue {
     projects: Option<Vec<security::workspace_display::WorkspaceProjectRow>>,
     sessions: Vec<security::session_catalogue::RetainedCatalogueRow>,

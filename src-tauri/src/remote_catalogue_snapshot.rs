@@ -62,7 +62,7 @@ pub(crate) struct Snapshot<T> {
 pub(crate) struct Stamp(u64, Instant);
 
 struct Published<T> {
-    generation: u64,
+    stamp: Stamp,
     observed: Instant,
     rows: Arc<T>,
 }
@@ -87,23 +87,23 @@ impl<T> Snapshot<T> {
         let generation = self.generation()?;
         let state = self.published.lock().ok()?;
         let published = state.as_ref()?;
-        if published.generation != generation || published.observed.elapsed() >= MAX_AGE {
+        if published.stamp.0 != generation || published.observed.elapsed() >= MAX_AGE {
             return None;
         }
         let rows = published.rows.clone();
-        let stamp = Stamp(generation, published.observed);
+        let stamp = published.stamp;
         drop(state);
         self.is_current(stamp).then_some((stamp, rows))
     }
 
     pub(crate) fn is_current(&self, stamp: Stamp) -> bool {
-        if self.generation() != Some(stamp.0) || stamp.1.elapsed() >= MAX_AGE {
+        if self.generation() != Some(stamp.0) {
             return false;
         }
         self.published.lock().ok().is_some_and(|state| {
             state
                 .as_ref()
-                .is_some_and(|p| Stamp(p.generation, p.observed) == stamp)
+                .is_some_and(|p| p.stamp == stamp && p.observed.elapsed() < MAX_AGE)
         }) && self.generation() == Some(stamp.0)
     }
 
@@ -112,13 +112,10 @@ impl<T> Snapshot<T> {
         self.read_versioned().map(|(_, rows)| rows)
     }
 
-    pub(crate) fn publish_observed(
-        &self,
-        generation: u64,
-        observed: Instant,
-        rows: T,
-    ) -> bool {
-        let rows = Arc::new(rows);
+    pub(crate) fn publish_observed(&self, generation: u64, observed: Instant, rows: T) -> bool
+    where
+        T: PartialEq,
+    {
         // Acquire the fence first. A mutation starting after this publication
         // immediately makes its revision unreadable for every grant.
         let Ok(fence) = self.fence.state.lock() else {
@@ -134,10 +131,21 @@ impl<T> Snapshot<T> {
         let Ok(mut state) = self.published.lock() else {
             return false;
         };
+        if let Some(previous) = state.as_mut().filter(|value| value.stamp.0 == generation) {
+            if observed <= previous.observed {
+                return false;
+            }
+            // A routine scan can renew an unchanged, still-fresh value without
+            // changing the version of a response already on a slow connection.
+            if previous.observed.elapsed() < MAX_AGE && previous.rows.as_ref() == &rows {
+                previous.observed = observed;
+                return true;
+            }
+        }
         *state = Some(Published {
-            generation,
+            stamp: Stamp(generation, observed),
             observed,
-            rows,
+            rows: Arc::new(rows),
         });
         true
     }
@@ -149,7 +157,10 @@ impl<T> Snapshot<T> {
     }
 
     #[cfg(test)]
-    fn publish(&self, generation: u64, rows: T) -> bool {
+    fn publish(&self, generation: u64, rows: T) -> bool
+    where
+        T: PartialEq,
+    {
         self.publish_observed(generation, Instant::now(), rows)
     }
 }
@@ -189,6 +200,24 @@ mod tests {
         assert!(cache.read().is_none());
         assert!(cache.publish(cache.generation().unwrap(), vec![1, 2]));
         assert_eq!(&*cache.read().unwrap(), &[1, 2]);
+    }
+
+    #[test]
+    fn identical_reconciliation_does_not_interrupt_a_slow_reply() {
+        let cache = Snapshot::<Vec<u32>>::new(Arc::new(Fence::default()));
+        let generation = cache.generation().unwrap();
+        let first = Instant::now() - Duration::from_secs(10);
+        assert!(cache.publish_observed(generation, first, vec![1, 2]));
+        let (in_flight, data) = cache.read_versioned().unwrap();
+        assert!(cache.publish(generation, vec![1, 2]));
+        let (_, refreshed) = cache.read_versioned().unwrap();
+        assert!(cache.is_current(in_flight));
+        assert!(Arc::ptr_eq(&data, &refreshed));
+        let mutation = cache.fence.begin_mutation();
+        assert!(!cache.is_current(in_flight));
+        drop(mutation);
+        assert!(cache.publish(cache.generation().unwrap(), vec![1, 2]));
+        assert!(!cache.is_current(in_flight));
     }
 
     #[test]
