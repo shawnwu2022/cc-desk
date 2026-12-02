@@ -569,6 +569,7 @@ final class NativeDesktopBackend implements DesktopBackend {
                 return;
             }
             c.requestedManagementReference = picked == null ? null : picked.reference;
+            c.catalogueActionNotDispatched = notDispatched;
             c.controlContext = picked == null ? "" : controlContext(picked.project, picked.provider);
             c.requestedCatalogueAction = direct;
             c.requestedCatalogueLifecycle = picked == null || direct == null ? null : picked.lifecycle;
@@ -967,8 +968,7 @@ final class NativeDesktopBackend implements DesktopBackend {
                 if (title != null) body.put("title", title);
                 byte[] action = body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
                 if (!nativeSubmitManagement(c.share, item.reference, action)) {
-                    c.managementOutcome = MobileManagementReceipt.SELECTION_CHANGED;
-                    stopObserver(c, State.DISCONNECTED);
+                    finishUndispatchedManagement(c);
                     return;
                 }
                 c.requestedProjection = "reconnect".equals(kind);
@@ -980,6 +980,13 @@ final class NativeDesktopBackend implements DesktopBackend {
                 changed();
             } catch (Exception | LinkageError denied) { stopObserver(c, State.UNAVAILABLE); }
         });
+    }
+
+    private void finishUndispatchedManagement(Connection c) {
+        Runnable callback = c.catalogueActionNotDispatched;
+        c.managementOutcome = MobileManagementReceipt.SELECTION_CHANGED;
+        stopObserver(c, State.DISCONNECTED);
+        if (callback != null) activity.runOnUiThread(callback);
     }
 
     private static List<ManagementItem> parseManagementRows(String input) throws org.json.JSONException {
@@ -1038,8 +1045,7 @@ final class NativeDesktopBackend implements DesktopBackend {
                             for (ManagementItem row : rows)
                                 if (java.security.MessageDigest.isEqual(row.reference, expected)) exact.add(row);
                             if (exact.size() != 1) {
-                                c.managementOutcome = MobileManagementReceipt.SELECTION_CHANGED;
-                                stopObserver(c, State.DISCONNECTED);
+                                finishUndispatchedManagement(c);
                                 return;
                             }
                             rows = Collections.unmodifiableList(exact);
@@ -1056,8 +1062,7 @@ final class NativeDesktopBackend implements DesktopBackend {
                         if (direct != null) {
                             if (rows.size() != 1 || rows.get(0).archived
                                 || !java.util.Objects.equals(expectedLifecycle, rows.get(0).lifecycle)) {
-                                c.managementOutcome = MobileManagementReceipt.SELECTION_CHANGED;
-                                stopObserver(c, State.DISCONNECTED);
+                                finishUndispatchedManagement(c);
                                 return;
                             }
                             String kind = direct == MobileSessionActions.RESUME_CLOSED ? "resume"
@@ -1480,6 +1485,7 @@ final class NativeDesktopBackend implements DesktopBackend {
         c.readingHistory = false;
         c.managementRows = Collections.emptyList();
         c.requestedManagementReference = null;
+        c.catalogueActionNotDispatched = null;
         c.requestedCatalogueAction = null;
         c.requestedCatalogueTitle = null;
         c.requestedCatalogueLifecycle = null;
@@ -1595,6 +1601,7 @@ final class NativeDesktopBackend implements DesktopBackend {
         boolean readingHistory;
         volatile List<ManagementItem> managementRows = Collections.emptyList();
         byte[] requestedManagementReference;
+        Runnable catalogueActionNotDispatched;
         MobileSessionActions requestedCatalogueAction;
         String requestedCatalogueTitle;
         String requestedCatalogueLifecycle;

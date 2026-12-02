@@ -1190,6 +1190,11 @@ public final class MainActivity extends Activity {
         backend.executeCatalogueAction(desktop, identities, row, action, title, () -> {
             if (epoch == catalogueForegroundEpoch && java.util.Objects.equals(scope, selected))
                 showCatalogueActionNotDispatched(desktop);
+            if (active && showingSessions && projectionForeground && controlPanel == null
+                    && epoch == catalogueForegroundEpoch && java.util.Objects.equals(scope, selected)
+                    && canUseDesktop(desktop) && canAutomaticallyReadCatalogue(desktop)
+                    && backend.state(desktop) == DesktopBackend.State.DISCONNECTED)
+                readOrdinaryAutomatically(desktop);
         });
     }
 

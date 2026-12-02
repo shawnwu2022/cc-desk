@@ -196,7 +196,20 @@ it('restores only the lifecycle chip when Android recreates the active session p
 it('AndroidSessionBrowser_LocalManagementSubmitRefusalDoesNotWaitOrReportNetworkFailure', () => {
   const backend = readFileSync('android-client/src/cn/ccdesk/android/NativeDesktopBackend.java', 'utf8')
   const submit = backend.slice(backend.indexOf('private void submitManagedMetadata('), backend.indexOf('private static List<ManagementItem> parseManagementRows('))
-  expect(submit).toMatch(/if \(!nativeSubmitManagement\(c\.share, item\.reference, action\)\) \{\s*c\.managementOutcome = MobileManagementReceipt\.SELECTION_CHANGED;\s*stopObserver\(c, State\.DISCONNECTED\);\s*return;\s*\}/)
-  expect(submit.indexOf('stopObserver(c, State.DISCONNECTED)')).toBeLessThan(submit.indexOf('c.state = State.MANAGEMENT_WAITING'))
+  expect(submit).toMatch(/if \(!nativeSubmitManagement\(c\.share, item\.reference, action\)\) \{\s*finishUndispatchedManagement\(c\);\s*return;\s*\}/)
+  expect(submit.indexOf('finishUndispatchedManagement(c)')).toBeLessThan(submit.indexOf('c.state = State.MANAGEMENT_WAITING'))
+  expect(submit).toMatch(/private void finishUndispatchedManagement[\s\S]*?c\.managementOutcome = MobileManagementReceipt\.SELECTION_CHANGED;\s*stopObserver\(c, State\.DISCONNECTED\);/)
   expect(submit.match(/nativeSubmitManagement\(/g)).toHaveLength(1)
+})
+
+it('AndroidSessionBrowser_RejectedSelectedActionRereadsOnlyItsVisibleOrdinaryCatalogue', () => {
+  const main = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
+  const backend = readFileSync('android-client/src/cn/ccdesk/android/NativeDesktopBackend.java', 'utf8')
+  const action = main.slice(main.indexOf('private void dispatchCatalogueAction('), main.indexOf('private void openTranscript('))
+  expect(action).toMatch(/active && showingSessions && projectionForeground && controlPanel == null[\s\S]*?epoch == catalogueForegroundEpoch[\s\S]*?Objects\.equals\(scope, selected\)[\s\S]*?canUseDesktop\(desktop\)[\s\S]*?canAutomaticallyReadCatalogue\(desktop\)[\s\S]*?State\.DISCONNECTED[\s\S]*?readOrdinaryAutomatically\(desktop\)/)
+  const rejected = backend.slice(backend.indexOf('private void finishUndispatchedManagement('), backend.indexOf('private static List<ManagementItem> parseManagementRows('))
+  expect(rejected).toMatch(/Runnable callback = c\.catalogueActionNotDispatched;[\s\S]*?stopObserver\(c, State\.DISCONNECTED\);[\s\S]*?if \(callback != null\) activity\.runOnUiThread\(callback\);/)
+  expect(rejected).not.toContain('nativeSubmitManagement')
+  const cleanup = backend.slice(backend.indexOf('private void stopObserver(Connection c, State terminal)'), backend.indexOf('private void changed()'))
+  expect(cleanup).toContain('c.catalogueActionNotDispatched = null;')
 })
