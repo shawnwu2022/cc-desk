@@ -1623,9 +1623,13 @@ public final class MainActivity extends Activity {
         long epoch = catalogueForegroundEpoch;
         try {
             for (DesktopBackend.Desktop row : store.read()) {
-                if (ForegroundCatalogueRefresh.shouldRefresh(returned, showingSessions, canUseDesktop(row),
-                        selected == null || selected.equals(row.localId),
-                        backend.state(row) == DesktopBackend.State.CATALOGUE_READY && !backend.archiveCatalogue(row),
+                if (!canUseDesktop(row) || !canAutomaticallyReadCatalogue(row)
+                        || (selected != null && !selected.equals(row.localId))) continue;
+                DesktopBackend.State state = backend.state(row);
+                if (state == DesktopBackend.State.DISCONNECTED && initialSessionLoads.contains(row.localId))
+                    readOrdinaryAutomatically(row);
+                else if (ForegroundCatalogueRefresh.shouldRefresh(returned, showingSessions, true, true,
+                        state == DesktopBackend.State.CATALOGUE_READY && !backend.archiveCatalogue(row),
                         !backend.readingProjects(row))) {
                     backend.reloadForegroundCatalogue(row, identities, () -> epoch == catalogueForegroundEpoch);
                 }
@@ -1639,22 +1643,23 @@ public final class MainActivity extends Activity {
         super.onStart();
         restoreInitialDevices();
         projectionForeground = true;
+        boolean returned = returnedFromStop;
+        returnedFromStop = false;
         if (backend != null) {
             long epoch = ++projectForegroundEpoch;
             backend.afterProjectReset(() -> {
                 if (!active || !projectionForeground || epoch != projectForegroundEpoch) return;
                 backend.projectForeground(true);
                 projectForegroundReady = true;
+                // The worker has finished retiring the previous foreground's views.
+                refreshOrdinarySessionsOnReturn(returned);
                 if (showingProjects) {
                     initialProjectRead = true;
                     render();
                 }
             });
         }
-        boolean returned = returnedFromStop;
-        returnedFromStop = false;
         loadInitialOrdinarySessions();
-        refreshOrdinarySessionsOnReturn(returned);
         sessionRetryHandler.postDelayed(retryOrdinarySessions, ORDINARY_RETRY_MS);
         schedulePreparingCatalogueRetry();
     }

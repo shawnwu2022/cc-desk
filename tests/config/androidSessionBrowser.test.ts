@@ -225,3 +225,13 @@ it('keeps the previous successful page navigable after a later transcript page f
   expect(failed).toContain('refresh.setVisibility(android.view.View.VISIBLE)')
   expect(failed).not.toContain('previous.setText("刷新列表")')
 })
+
+it('rereads a disconnected selected desktop on return after queued view cleanup', () => {
+  const ui = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
+  const onStart = ui.slice(ui.indexOf('protected void onStart()'), ui.indexOf('protected void onStop()'))
+  expect(onStart).toMatch(/boolean returned = returnedFromStop;[\s\S]*?backend\.afterProjectReset\(\(\) -> \{[\s\S]*?epoch != projectForegroundEpoch\) return;[\s\S]*?refreshOrdinarySessionsOnReturn\(returned\);[\s\S]*?\}\);/)
+  expect(onStart.match(/refreshOrdinarySessionsOnReturn\(returned\)/g)).toHaveLength(1)
+  const refresh = ui.slice(ui.indexOf('private void refreshOrdinarySessionsOnReturn('), ui.indexOf('protected void onStart()'))
+  expect(refresh).toMatch(/if \(!canUseDesktop\(row\) \|\| !canAutomaticallyReadCatalogue\(row\)[\s\S]*?selected != null && !selected\.equals\(row\.localId\)\)\) continue;/)
+  expect(refresh).toMatch(/if \(state == DesktopBackend\.State\.DISCONNECTED && initialSessionLoads\.contains\(row\.localId\)\)\s+readOrdinaryAutomatically\(row\);/)
+})
