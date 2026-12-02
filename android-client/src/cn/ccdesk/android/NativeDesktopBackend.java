@@ -15,6 +15,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Android UI driver. Only the real retained Rust owner grants eligibility. */
 final class NativeDesktopBackend implements DesktopBackend {
+    private static final int FAST_HISTORY_POLLS = 5;
+    private static final long FAST_HISTORY_POLL_MS = 80;
     private final Activity activity;
     private final Runnable onChanged;
     private final java.util.function.Consumer<Desktop> onProjectionChanged;
@@ -712,7 +714,7 @@ final class NativeDesktopBackend implements DesktopBackend {
                     row.historyReference, offset);
                 if (c.share == 0 || closed.get()) { closeHistory(c); postHistory(completion, null); return; }
                 long owner = c.share;
-                schedule(() -> pollHistory(c, owner, completion));
+                scheduleHistoryPoll(c, owner, completion, 0);
             } catch (Exception | LinkageError denied) {
                 closeHistory(c);
                 postHistory(completion, null);
@@ -725,7 +727,17 @@ final class NativeDesktopBackend implements DesktopBackend {
         if (c != null && !closed.get()) executor.execute(() -> closeHistory(c));
     }
 
-    private void pollHistory(Connection c, long owner, java.util.function.Consumer<HistoryPage> completion) {
+    private void scheduleHistoryPoll(Connection c, long owner,
+            java.util.function.Consumer<HistoryPage> completion, int fastPollsDone) {
+        if (closed.get()) return;
+        int remaining = FAST_HISTORY_POLLS - fastPollsDone;
+        Runnable poll = () -> pollHistory(c, owner, completion, remaining > 0 ? fastPollsDone + 1 : fastPollsDone);
+        if (remaining > 0) executor.schedule(poll, FAST_HISTORY_POLL_MS, TimeUnit.MILLISECONDS);
+        else schedule(poll);
+    }
+
+    private void pollHistory(Connection c, long owner,
+            java.util.function.Consumer<HistoryPage> completion, int fastPollsDone) {
         if (closed.get()) return;
         if (!c.readingHistory || c.share != owner || !verified(c.desktop)) {
             postHistory(completion, null);
@@ -734,7 +746,10 @@ final class NativeDesktopBackend implements DesktopBackend {
         HistoryPage page = null;
         try {
             int state = nativeShareState(owner);
-            if (state == 1 || state == 4) { schedule(() -> pollHistory(c, owner, completion)); return; }
+            if (state == 1 || state == 4) {
+                scheduleHistoryPoll(c, owner, completion, fastPollsDone);
+                return;
+            }
             if (state == 13) page = parseHistory(nativeHistoryPage(owner));
         } catch (Exception | LinkageError ignored) { }
         closeHistory(c);

@@ -246,3 +246,16 @@ it('lets a readable catalogue title open history without dispatching a managemen
   expect(line).toMatch(/if \(openHistory != null\) \{[\s\S]*labels\.setOnClickListener\(view -> openHistory\.run\(\)\);/)
   expect(line).toMatch(/if \(openActions != null\) \{[\s\S]*compactAction\(row, .*openActions\);/)
 })
+
+it('checks local history completion quickly at first, then returns to standard polling', () => {
+  const backend = readFileSync('android-client/src/cn/ccdesk/android/NativeDesktopBackend.java', 'utf8')
+  const start = backend.indexOf('void readHistory(')
+  const route = backend.slice(start, backend.indexOf('private void closeHistory(', start))
+  expect(route).toContain('scheduleHistoryPoll(c, owner, completion, 0)')
+  expect(route).toContain('int remaining = FAST_HISTORY_POLLS - fastPollsDone')
+  expect(route).toContain('executor.schedule(poll, FAST_HISTORY_POLL_MS, TimeUnit.MILLISECONDS)')
+  expect(route).toContain('else schedule(poll)')
+  expect(route).toMatch(/if \(state == 1 \|\| state == 4\) \{\s*scheduleHistoryPoll\(c, owner, completion, fastPollsDone\);/)
+  expect(route.match(/nativeLoadHistory\(/g)).toHaveLength(1)
+  expect(route).toMatch(/!c\.readingHistory \|\| c\.share != owner \|\| !verified\(c\.desktop\)/)
+})
