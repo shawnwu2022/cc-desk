@@ -34,7 +34,7 @@ describe('Android paired desktop list wiring', () => {
     const initial = activity.slice(activity.indexOf('private void loadInitialOrdinarySessions('),
       activity.indexOf('private void retryOrdinarySessionsWhileForeground('))
     expect(initial).toContain('if (!active || !projectionForeground || backend == null || controlPanel != null) return;')
-    expect(initial).toMatch(/canUseDesktop\(row\) && canAutomaticallyReadCatalogue\(row\)\s+&& backend\.state\(row\) == DesktopBackend\.State\.DISCONNECTED\s+&& initialSessionLoads\.add\(row\.localId\)\) refreshDesktop\(row\);/)
+    expect(initial).toMatch(/canUseDesktop\(row\) && canAutomaticallyReadCatalogue\(row\)\s+&& backend\.state\(row\) == DesktopBackend\.State\.DISCONNECTED\s+&& initialSessionLoads\.add\(row\.localId\)\) readOrdinaryAutomatically\(row\);/)
     expect(initial).not.toMatch(/loadArchived|loadManagement|requestControl/)
   })
   it('AndroidDesktopList_RetriesUnavailableOrdinaryCatalogueOnlyWhileForeground_005', () => {
@@ -45,11 +45,12 @@ describe('Android paired desktop list wiring', () => {
       activity.indexOf('private void schedulePreparingCatalogueRetry('))
     expect(periodic).toContain('if (!active || !projectionForeground) return;')
     expect(periodic).toMatch(/if \(!canUseDesktop\(row\) \|\| !canAutomaticallyReadCatalogue\(row\)\s+\|\| !initialSessionLoads\.contains\(row\.localId\)\) continue;/)
-    expect(activity).toMatch(/state == DesktopBackend.State.DISCONNECTED\s*\|\| state == DesktopBackend.State.UNAVAILABLE\) refreshDesktop\(row\)/)
+    expect(periodic).toMatch(/state == DesktopBackend\.State\.DISCONNECTED\s*\|\| state == DesktopBackend\.State\.UNAVAILABLE\) readOrdinaryAutomatically\(row\)/)
   })
   it('AndroidDesktopList_RestoringIsNotFirstUse_006', () => {
     expect(activity).toMatch(/else if \(restoringDevices && rows\.isEmpty\(\)\) \{[^}]*正在恢复设备[^}]*\} else if \(rows\.isEmpty\(\)\)/)
-    expect(activity).toMatch(/backend\.restore\(store\.read\(\), identities, \(\) -> \{[^}]*restoringDevices = false;[^}]*render\(\);/)
+    const restore = activity.slice(activity.indexOf('private void restoreInitialDevices()'), activity.indexOf('public void onConfigurationChanged('))
+    expect(restore).toMatch(/rows = ordinaryReadOrder\(\);[\s\S]*initialRestorePending = false;\s*restoringDevices = true;\s*backend\.restore\(rows, identities, \(\) -> \{[^}]*restoringDevices = false;[^}]*render\(\);/)
     expect(activity).toContain('editDesktopAlias(desktop, name)')
   })
 })
@@ -74,6 +75,14 @@ it('AndroidDesktopList_RetriesPreparingOnAForegroundOnlyBoundedReadPath', () => 
   expect(catalogueProgress).toMatch(/FAST_RETRY_LIMIT = 6;/)
   expect(catalogueProgress).toContain('return attempts < FAST_RETRY_LIMIT && (preparing || ordinaryFailure);')
   expect(retry).toContain('preparingRetries.put(row.localId, attempts + 1);')
-  expect(retry).toContain('refreshDesktop(row);')
+  expect(retry).toContain('readOrdinaryAutomatically(row);')
   expect(retry).not.toMatch(/loadArchived|loadManagement|requestControl/)
+})
+
+it('carries the foreground epoch into a native ordinary read with no archive, management or pending action', () => {
+  const backend = readFileSync('android-client/src/cn/ccdesk/android/NativeDesktopBackend.java', 'utf8')
+  const auto = activity.slice(activity.indexOf('private void readOrdinaryAutomatically('), activity.indexOf('private void refreshDesktop('))
+  expect(auto).toMatch(/long epoch = catalogueForegroundEpoch;\s*backend\.loadOrdinaryAutomatically\(desktop, identities, \(\) -> epoch == catalogueForegroundEpoch\);/)
+  expect(backend).toMatch(/void loadOrdinaryAutomatically\([^}]*loadShares\(desktop, keys, false, false, null, null, null, epoch, null, true\);/)
+  expect(backend).toMatch(/if \(!foreground\.getAsBoolean\(\) \|\| paired\.get\(desktop\.localId\) != c \|\| !verified\(desktop\)\s*\|\| c\.archiveCatalogue \|\| c\.readingProjects\) return;/)
 })
