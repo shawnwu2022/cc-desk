@@ -257,6 +257,11 @@ final class RemoteHomeView {
 
     void compactSession(LinearLayout parent, String title, String location, String provider,
             String state, boolean open, Runnable openActions) {
+        compactSession(parent, title, location, provider, state, open, null, openActions);
+    }
+
+    void compactSession(LinearLayout parent, String title, String location, String provider,
+            String state, boolean open, Runnable openHistory, Runnable openActions) {
         LinearLayout row = new LinearLayout(activity);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setMinimumHeight(dp(67));
@@ -303,6 +308,12 @@ final class RemoteHomeView {
             detail.setSingleLine(true);
             detail.setEllipsize(android.text.TextUtils.TruncateAt.END);
             labels.addView(detail);
+        }
+        if (openHistory != null) {
+            labels.setOnClickListener(view -> openHistory.run());
+            labels.setFocusable(true);
+            labels.setScreenReaderFocusable(true);
+            labels.setContentDescription("查看会话历史：" + title + (location == null || location.isEmpty() ? "" : "，" + location));
         }
         row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
         TextView badge = new TextView(activity);

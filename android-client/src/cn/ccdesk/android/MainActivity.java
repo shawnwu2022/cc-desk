@@ -1136,11 +1136,14 @@ public final class MainActivity extends Activity {
             NativeDesktopBackend.CatalogueRow row, boolean archived) {
         boolean open = "open".equals(row.lifecycle);
         String state = WorkbenchFilter.displayLabel(row.lifecycle);
-        home.compactSession(target, row.title, sessionLocation(name, row), row.provider, state, open, row.manageable() || row.readable() ? () -> {
-            if (!showingSessions || !projectionForeground || !canUseDesktop(desktop)) return;
-            if (!archived && row.manageable()) showCatalogueActions(desktop, name, row);
-            else if (row.readable()) openTranscript(desktop, row);
-        } : null);
+        Runnable openHistory = row.readable() ? () -> {
+            if (currentCatalogueActionTarget(desktop, row)) openTranscript(desktop, row);
+        } : null;
+        Runnable actions = !archived && row.manageable() ? () -> {
+            if (currentCatalogueActionTarget(desktop, row)) showCatalogueActions(desktop, name, row);
+        } : openHistory;
+        home.compactSession(target, row.title, sessionLocation(name, row), row.provider, state, open,
+            openHistory, actions);
     }
 
     private String sessionLocation(String host, NativeDesktopBackend.CatalogueRow row) {

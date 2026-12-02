@@ -235,3 +235,14 @@ it('rereads a disconnected selected desktop on return after queued view cleanup'
   expect(refresh).toMatch(/if \(!canUseDesktop\(row\) \|\| !canAutomaticallyReadCatalogue\(row\)[\s\S]*?selected != null && !selected\.equals\(row\.localId\)\)\) continue;/)
   expect(refresh).toMatch(/if \(state == DesktopBackend\.State\.DISCONNECTED && initialSessionLoads\.contains\(row\.localId\)\)\s+readOrdinaryAutomatically\(row\);/)
 })
+
+it('lets a readable catalogue title open history without dispatching a management action', () => {
+  const main = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
+  const home = readFileSync('android-client/src/cn/ccdesk/android/RemoteHomeView.java', 'utf8')
+  const entry = main.slice(main.indexOf('private void renderCatalogueEntry('), main.indexOf('private String sessionLocation('))
+  expect(entry).toMatch(/Runnable openHistory = row\.readable\(\) \? \(\) -> \{\s*if \(currentCatalogueActionTarget\(desktop, row\)\) openTranscript\(desktop, row\);\s*\} : null;/)
+  expect(entry).not.toContain('dispatchCatalogueAction')
+  const line = home.slice(home.indexOf('Runnable openHistory, Runnable openActions)'), home.indexOf('void sessionSheet('))
+  expect(line).toMatch(/if \(openHistory != null\) \{[\s\S]*labels\.setOnClickListener\(view -> openHistory\.run\(\)\);/)
+  expect(line).toMatch(/if \(openActions != null\) \{[\s\S]*compactAction\(row, .*openActions\);/)
+})
