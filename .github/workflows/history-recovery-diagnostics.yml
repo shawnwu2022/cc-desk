@@ -118,6 +118,44 @@ jobs:
       - name: Observe exact historical job lifetime for restart evidence
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
         run: |
+          # Recovery fixtures require a fixed, local NTFS volume; keep the product admission unchanged.
+          $nativeTemp = [IO.Path]::GetTempPath()
+          $profileTemp = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Temp'
+          $fixtureTemp = $null
+          foreach ($candidate in @(@{ Source = 'default'; Path = $nativeTemp }, @{ Source = 'profile'; Path = $profileTemp })) {
+            $full = [IO.Path]::GetFullPath($candidate.Path)
+            $root = [IO.Path]::GetPathRoot($full)
+            if ($root -notmatch '^[A-Za-z]:\\$') {
+              Write-Host "Restart fixture temp ($($candidate.Source)): not a drive-letter volume"
+              continue
+            }
+            $drive = [IO.DriveInfo]::new($root)
+            if (!$drive.IsReady) {
+              Write-Host "Restart fixture temp ($($candidate.Source)): volume unavailable"
+              continue
+            }
+            Write-Host "Restart fixture temp ($($candidate.Source)): $($drive.DriveType)/$($drive.DriveFormat)"
+            if ($drive.DriveType -ne [IO.DriveType]::Fixed -or $drive.DriveFormat -cne 'NTFS') { continue }
+            $dir = Get-Item -LiteralPath $full -ErrorAction SilentlyContinue
+            if (!$dir -or !$dir.PSIsContainer) { continue }
+            $direct = $true
+            for ($parent = $dir; $parent; $parent = $parent.Parent) {
+              if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                $direct = $false
+                break
+              }
+            }
+            if (!$direct) {
+              Write-Host "Restart fixture temp ($($candidate.Source)): reparse point rejected"
+              continue
+            }
+            $fixtureTemp = $dir.FullName
+            Write-Host "Restart fixture temp selected: $($candidate.Source)"
+            break
+          }
+          if (!$fixtureTemp) { throw 'No existing fixed local NTFS temporary directory for restart fixtures' }
+          $env:TMP = $fixtureTemp
+          $env:TEMP = $fixtureTemp
           cargo test --locked --lib RestartLifetime_ -- --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath restart-lifetime.log
           $result = $LASTEXITCODE
           if (!(Select-String -Path restart-lifetime.log -Pattern 'running 2 tests' -Quiet)) { throw 'Expected 2 selected test(s)' }
