@@ -48,12 +48,30 @@ type ReserveController = dyn Fn(
 /// operations: an exact live record must also reappear in management inventory.
 #[derive(Default)]
 pub(crate) struct WorkbenchReferences {
-    entries: parking_lot::Mutex<BTreeMap<LiveCatalogueLocator, ([u8; 32], Instant)>>,
+    entries: parking_lot::Mutex<WorkbenchReferenceIndex>,
 }
+
+#[derive(Default)]
+struct WorkbenchReferenceIndex {
+    by_locator: BTreeMap<LiveCatalogueLocator, ([u8; 32], Instant)>,
+    by_reference: BTreeMap<[u8; 32], LiveCatalogueLocator>,
+}
+
 impl WorkbenchReferences {
     pub(crate) fn prune(&self) {
-        let now = Instant::now();
-        self.entries.lock().retain(|_, (_, end)| *end > now);
+        self.prune_at(Instant::now());
+    }
+
+    fn prune_at(&self, now: Instant) {
+        let mut entries = self.entries.lock();
+        let WorkbenchReferenceIndex { by_locator, by_reference } = &mut *entries;
+        by_locator.retain(|_, (reference, end)| {
+            if *end > now {
+                return true;
+            }
+            by_reference.remove(reference);
+            false
+        });
     }
 
     pub(crate) fn register(&self, locator: LiveCatalogueLocator) -> Option<[u8; 32]> {
@@ -61,31 +79,52 @@ impl WorkbenchReferences {
     }
 
     fn register_at(&self, locator: LiveCatalogueLocator, now: Instant) -> Option<[u8; 32]> {
+        self.register_at_with(locator, now, || {
+            let mut reference = [0; 32];
+            reference[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+            reference[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+            reference
+        })
+    }
+
+    fn register_at_with(
+        &self,
+        locator: LiveCatalogueLocator,
+        now: Instant,
+        generate: impl FnOnce() -> [u8; 32],
+    ) -> Option<[u8; 32]> {
         let mut entries = self.entries.lock();
-        if let Some((reference, end)) = entries.get(&locator) {
-            if *end > now {
-                return Some(*reference);
+        if let Some(&(reference, end)) = entries.by_locator.get(&locator) {
+            if end > now {
+                return Some(reference);
             }
-            entries.remove(&locator);
-        }
-        if entries.len() >= 512 {
+        } else if entries.by_locator.len() >= 512 {
             return None;
         }
-        let mut reference = [0; 32];
-        reference[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-        reference[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-        entries.insert(locator, (reference, now + Duration::from_secs(180)));
+        let reference = generate();
+        // A candidate cannot take over another locator's reference, even when
+        // issuance and expiry are concurrent.
+        if entries.by_reference.contains_key(&reference) {
+            return None;
+        }
+        if let Some((previous, _)) =
+            entries.by_locator.insert(locator, (reference, now + Duration::from_secs(180)))
+        {
+            entries.by_reference.remove(&previous);
+        }
+        entries.by_reference.insert(reference, locator);
         Some(reference)
     }
 
     pub(crate) fn resolve(&self, reference: [u8; 32]) -> Option<LiveCatalogueLocator> {
-        let now = Instant::now();
+        self.resolve_at(reference, Instant::now())
+    }
+
+    fn resolve_at(&self, reference: [u8; 32], now: Instant) -> Option<LiveCatalogueLocator> {
         let entries = self.entries.lock();
-        let mut found = entries
-            .iter()
-            .filter(|(_, (seen, end))| *seen == reference && *end > now);
-        let (&locator, _) = found.next()?;
-        found.next().is_none().then_some(locator)
+        let &locator = entries.by_reference.get(&reference)?;
+        let &(reference_for_locator, end) = entries.by_locator.get(&locator)?;
+        (reference_for_locator == reference && end > now).then_some(locator)
     }
 
     fn existing(&self, locator: LiveCatalogueLocator) -> Option<[u8; 32]> {
@@ -95,6 +134,7 @@ impl WorkbenchReferences {
     fn existing_at(&self, locator: LiveCatalogueLocator, now: Instant) -> Option<[u8; 32]> {
         self.entries
             .lock()
+            .by_locator
             .get(&locator)
             .and_then(|(reference, end)| (*end > now).then_some(*reference))
     }
@@ -421,4 +461,26 @@ mod workbench_reference_tests {
         assert_eq!(a.existing_at(locator, expiry), None);
         assert_ne!(a.register_at(locator, expiry), Some(reference));
     }
+
+    #[test]
+    fn workbench_reference_index_keeps_expiry_prune_and_collision_consistent() {
+        let refs = WorkbenchReferences::default();
+        let now = Instant::now();
+        let expiry = now + Duration::from_secs(180);
+        let a = LiveCatalogueLocator { source: [1; 32], physical: [2; 32] };
+        let b = LiveCatalogueLocator { physical: [3; 32], ..a };
+        let first = [4; 32];
+        let second = [5; 32];
+        assert_eq!(refs.register_at_with(a, now, || first), Some(first));
+        assert_eq!(refs.register_at_with(b, now, || first), None);
+        assert_eq!(refs.resolve_at(first, now), Some(a));
+        assert_eq!(refs.resolve_at(first, expiry), None);
+        assert_eq!(refs.register_at_with(a, expiry, || second), Some(second));
+        assert_eq!(refs.resolve_at(first, expiry), None);
+        assert_eq!(refs.resolve_at(second, expiry), Some(a));
+        refs.prune_at(expiry + Duration::from_secs(180));
+        assert!(refs.entries.lock().by_reference.is_empty());
+        assert!(refs.entries.lock().by_locator.is_empty());
+    }
+
 }

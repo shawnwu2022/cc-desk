@@ -86,3 +86,14 @@ it('bounds remote archive lock retries to the owner read lifetime', () => {
   expect(service).toContain('read_projects_state_locked_while')
   expect(store).toMatch(/while[\s\S]*if cancelled\(\) \{[\s\S]*try_lock_shared\(\)/)
 })
+
+it('does not scan the remote reference table while confirming a history page', () => {
+  const transport = readFileSync('src-tauri/src/cli/native_management_transport.rs', 'utf8')
+  const start = transport.indexOf('    fn resolve_at(')
+  const stop = transport.indexOf('    fn existing(', start)
+  expect(start >= 0 && stop > start).toBe(true)
+  const resolve = transport.slice(start, stop)
+  expect(resolve).toContain('by_reference.get(&reference)')
+  expect(resolve).toContain('by_locator.get(&locator)')
+  expect(resolve).not.toMatch(/\.iter\(|\.filter\(/)
+})
