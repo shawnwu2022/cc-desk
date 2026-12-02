@@ -133,9 +133,14 @@ impl OrdinaryPortfolio {
                 ),
             }
         })?;
-        // Current workbench is recent-first only when the provider recorded an
-        // activity time. Old list protocol still uses its prior order.
-        rows.sort_by(|a, b| b.activity_ms.cmp(&a.activity_ms));
+        // Match the desktop's open-first rule. The available timestamp here
+        // is provider activity, not the desktop's local last-opened time.
+        rows.sort_by_key(|row| {
+            (
+                row.display.lifecycle != DisplayLifecycle::Open,
+                std::cmp::Reverse(row.activity_ms),
+            )
+        });
         Ok(rows)
     }
 }
@@ -252,6 +257,38 @@ mod tests {
         assert_eq!(recent[0].display.title, "new");
         assert_eq!(recent[0].provider, Some(WorkspaceProvider::Codex));
         assert_eq!(recent[0].project_label.as_deref(), Some("Example"));
+    }
+
+    #[test]
+    fn workbench_lists_open_before_newer_history_without_changing_legacy_order() {
+        use ArchiveEvidence::NotArchived;
+        use DisplayLifecycle::{Closed, History, Open};
+        let mut closed = item(1, 1, NotArchived, Closed, "recent closed");
+        let mut old_open = item(1, 2, NotArchived, Open, "older open");
+        let mut new_open = item(1, 3, NotArchived, Open, "newer open");
+        let mut history = item(1, 4, NotArchived, History, "recent history");
+        closed.activity_ms = Some(100);
+        old_open.activity_ms = Some(10);
+        new_open.activity_ms = Some(20);
+        history.activity_ms = Some(200);
+        let rows = vec![closed, old_open, new_open, history];
+        let legacy = list(ListMode::Sessions, &BTreeSet::from([[1; 32]]), &rows).unwrap();
+        assert_eq!(legacy[0].title, "recent closed");
+        let mut scope = OrdinaryPortfolio::default();
+        scope.push([1; 32], rows).unwrap();
+        let workbench = scope.finish_retained().unwrap();
+        assert_eq!(
+            workbench
+                .iter()
+                .map(|row| row.display.title.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "newer open",
+                "older open",
+                "recent history",
+                "recent closed"
+            ]
+        );
     }
 
     #[test]
