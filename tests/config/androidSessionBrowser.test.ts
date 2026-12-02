@@ -281,5 +281,14 @@ it('keeps an unchanged ordinary single-desktop catalogue without changing its la
   expect(paint).toContain('boolean flat = chosen == null && sources != null;')
   expect(paint).toContain('paintedFlat == flat && flatCatalogue.alreadyPainted(sources, query, filter)')
   expect(paint).toMatch(/for \(DesktopBackend\.Desktop desktop : chosen == null \? rows : java\.util\.Collections\.singletonList\(chosen\)\)/)
-  expect(paint).toMatch(/if \(sources != null\) \{\s*flatCatalogue\.remember\(sources, query, filter\);\s*paintedFlat = flat;/)
+  expect(paint).toMatch(/if \(sources != null && complete\) \{\s*flatCatalogue\.remember\(sources, query, filter\);\s*paintedFlat = flat;/)
+})
+
+it('keeps ready ordinary computers in the aggregate list while other computers use their own state cards', () => {
+  const main = readFileSync('android-client/src/cn/ccdesk/android/MainActivity.java', 'utf8')
+  const paint = main.slice(main.indexOf('private void renderResults('), main.indexOf('private boolean renderGlobalCatalogue('))
+  expect(paint).toContain('if (flat && aggregateLocalIds.contains(row.localId)) continue;')
+  expect(paint).toContain('boolean complete = !flat || sources.size() == rows.size();')
+  expect(paint).toContain('if (chosen != null) return null;')
+  expect(paint).toContain('return sources.isEmpty() ? null : sources;')
 })

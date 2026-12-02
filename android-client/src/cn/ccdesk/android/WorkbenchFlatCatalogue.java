@@ -79,6 +79,10 @@ final class WorkbenchFlatCatalogue<D, R> {
     void clear() {
         orderedSources = null;
         ordered = null;
+        forgetDisplay();
+    }
+
+    void forgetDisplay() {
         displayed = null;
         query = null;
         filter = null;

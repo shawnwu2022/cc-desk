@@ -846,7 +846,8 @@ public final class MainActivity extends Activity {
             List<WorkbenchFlatCatalogue.Source<DesktopBackend.Desktop, NativeDesktopBackend.CatalogueRow>> sources =
                 projectionForeground ? flatCatalogueSources(chosen) : null;
             boolean flat = chosen == null && sources != null;
-            if (paintedFlat == flat && flatCatalogue.alreadyPainted(sources, query, filter)) {
+            boolean complete = !flat || sources.size() == rows.size();
+            if (complete && paintedFlat == flat && flatCatalogue.alreadyPainted(sources, query, filter)) {
                 if (!preserveScroll) scrollResultGeneration++;
                 return;
             }
@@ -855,7 +856,11 @@ public final class MainActivity extends Activity {
             results.removeAllViews();
             SessionSearchCoverage coverage = new SessionSearchCoverage();
             boolean matched = flat && renderGlobalCatalogue(sources, query, coverage);
-            for (DesktopBackend.Desktop row : flat ? java.util.Collections.<DesktopBackend.Desktop>emptyList() : rows) {
+            java.util.Set<Object> aggregateLocalIds = new java.util.HashSet<>();
+            if (flat) for (WorkbenchFlatCatalogue.Source<?, ?> origin : sources)
+                aggregateLocalIds.add(origin.localId);
+            for (DesktopBackend.Desktop row : rows) {
+                if (flat && aggregateLocalIds.contains(row.localId)) continue;
                 if (selected != null && !selected.equals(row.localId)) continue;
                 String name = displayName(rows, row);
                 try { matched |= renderDesktop(results, row, name, query, coverage, filter); }
@@ -877,10 +882,10 @@ public final class MainActivity extends Activity {
                 home.body(card, "只搜索此范围内的电脑名称和当前可见的会话标题。", 15);
                 home.action(card, "清除搜索", false, () -> search.setText(""));
             }
-            if (sources != null) {
+            if (sources != null && complete) {
                 flatCatalogue.remember(sources, query, filter);
                 paintedFlat = flat;
-            }
+            } else flatCatalogue.forgetDisplay();
             if (preserveScroll && projectionForeground && savedScroll > 0) {
                 page.scroll.post(() -> {
                     if (canRestoreScroll(page, generation) && query.equals(SessionTitleFilter.normalize(search.getText())))
@@ -894,14 +899,20 @@ public final class MainActivity extends Activity {
                 new java.util.ArrayList<>(chosen == null ? rows.size() : 1);
             for (DesktopBackend.Desktop desktop : chosen == null ? rows : java.util.Collections.singletonList(chosen)) {
                 if (!canUseDesktop(desktop) || backend.state(desktop) != DesktopBackend.State.CATALOGUE_READY
-                    || backend.archiveCatalogue(desktop)) return null;
+                    || backend.archiveCatalogue(desktop)) {
+                    if (chosen != null) return null;
+                    continue;
+                }
                 List<NativeDesktopBackend.CatalogueRow> published = backend.catalogueRows(desktop);
                 if (!canUseDesktop(desktop) || backend.state(desktop) != DesktopBackend.State.CATALOGUE_READY
-                    || backend.archiveCatalogue(desktop) || backend.catalogueRows(desktop) != published) return null;
+                    || backend.archiveCatalogue(desktop) || backend.catalogueRows(desktop) != published) {
+                    if (chosen != null) return null;
+                    continue;
+                }
                 sources.add(new WorkbenchFlatCatalogue.Source<>(desktop.localId, desktop.hostId, desktop.relay,
                     desktop, displayName(rows, desktop), published));
             }
-            return sources;
+            return sources.isEmpty() ? null : sources;
         }
 
         private boolean renderGlobalCatalogue(
