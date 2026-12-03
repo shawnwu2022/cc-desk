@@ -9,7 +9,7 @@ The user wants the development-machine client to decide unattended access
 explicitly and revoke it at any time, with convenient everyday use and automatic
 reconnection where this does not weaken authentication. The coordinator selected
 WSK-MSI, one explicitly identified paired phone, a maximum 30-day delegation and
-candidate site ccdesk.wushangkun.cn. The phone's real identity is NOT known.
+candidate site ccdesk.example.invalid. The phone's real identity is NOT known.
 These are constraints for an eventual local consent, not an active grant.
 
 First baseline scope: one selected live native run and the selected installed
